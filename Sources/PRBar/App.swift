@@ -89,7 +89,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             title.append(NSAttributedString(string: " \(count)", attributes: [.font: font]))
             tips.append(tip ?? "\(count) \(count == 1 ? one : many)")
         }
-        add(.needsYou, c.needsYou, "agent needs you", "agents need you")
+        add(.needsYou, c.needsYou, "agent needs you", "agents need you",
+            tip: "Your turn: \(c.needsYou) agent\(c.needsYou == 1 ? " needs" : "s need") you")
         let running = c.agentsRunning + c.subagentsRunning
         add(.working, running, "agent running", "agents running", image: robotIcon(),
             tip: [c.agentsRunning > 0 ? "\(c.agentsRunning) agent\(c.agentsRunning == 1 ? "" : "s")" : nil,

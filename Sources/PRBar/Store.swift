@@ -29,6 +29,8 @@ final class Store: ObservableObject {
     /// Your PRs merged in the last few days, newest first.
     @Published private(set) var merged: [Row] = []
     @Published private(set) var agents: [LinkedAgent] = []
+    /// Agents waiting on you (a permission, question or approval), newest first: the "Your turn" section.
+    @Published private(set) var yourTurn: [LinkedAgent] = []
     /// Other people's PRs waiting for your review, and ones you reviewed that got new commits since.
     @Published private(set) var reviewRequested: [ReviewPR] = []
     @Published private(set) var reviewUpdated: [ReviewPR] = []
@@ -240,8 +242,10 @@ final class Store: ObservableObject {
         drafts = rows.open.filter { $0.pr.isDraft }
         merged = rows.merged
         agents = sortAgents(visibleAgents()).map { LinkedAgent(agent: $0, pr: match($0)) }
+        yourTurn = agents.filter { $0.agent.state == .needsYou }
+            .sorted { ($0.agent.lastActivity ?? .distantPast) > ($1.agent.lastActivity ?? .distantPast) }
         counts = Counts(
-            needsYou: agents.filter { $0.agent.state == .needsYou }.count,
+            needsYou: yourTurn.count,
             ready: ready.count,
             drafts: drafts.count,
             // Red in the panel: a red ✗ for failing CI or red "conflicts" text.

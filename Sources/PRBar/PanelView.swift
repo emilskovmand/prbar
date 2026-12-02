@@ -65,11 +65,17 @@ struct PanelView: View {
     // MARK: Tabs
 
     @ViewBuilder private var mine: some View {
+        // Agents waiting on you lead the tab, and aren't repeated under Agents.
+        if !store.yourTurn.isEmpty {
+            section("yourTurn", "Your turn", store.yourTurn.count, divider: false, tint: Indicator.needsYou.color) {
+                ForEach(store.yourTurn) { AgentRow(linked: $0, focused: focus.isFocused($0.agent)) }
+            }
+        }
         if store.ready.isEmpty && store.drafts.isEmpty && store.merged.isEmpty {
             EmptyLine(text: store.githubUpdated == nil ? "Loading…" : "No open pull requests")
         }
         if !store.ready.isEmpty {
-            section("ready", "Ready for review", store.ready.count, divider: false) {
+            section("ready", "Ready for review", store.ready.count, divider: !store.yourTurn.isEmpty) {
                 ForEach(store.ready) { PRRow(row: $0, focused: $0.agents.contains(where: focus.isFocused)) }
             }
         }
@@ -83,9 +89,10 @@ struct PanelView: View {
                 ForEach(store.merged) { MergedRow(row: $0, focused: $0.agents.contains(where: focus.isFocused)) }
             }
         }
-        if !store.agents.isEmpty {
-            section("agents", "Agents", store.agents.count, divider: true) {
-                ForEach(store.agents) { AgentRow(linked: $0, focused: focus.isFocused($0.agent)) }
+        let otherAgents = store.agents.filter { $0.agent.state != .needsYou }
+        if !otherAgents.isEmpty {
+            section("agents", "Agents", otherAgents.count, divider: true) {
+                ForEach(otherAgents) { AgentRow(linked: $0, focused: focus.isFocused($0.agent)) }
             }
         }
     }
@@ -106,12 +113,12 @@ struct PanelView: View {
         }
     }
 
-    private func section<Rows: View>(_ id: String, _ title: String, _ count: Int, divider: Bool,
+    private func section<Rows: View>(_ id: String, _ title: String, _ count: Int, divider: Bool, tint: Color? = nil,
                                      @ViewBuilder rows: () -> Rows) -> some View {
         let folded = collapsed.split(separator: ",").contains(Substring(id))
         return VStack(alignment: .leading, spacing: 0) {
             if divider { Divider().padding(.horizontal, 16).padding(.top, 6) }
-            SectionHeader(title: title, count: count, folded: folded) {
+            SectionHeader(title: title, count: count, folded: folded, tint: tint) {
                 var ids = collapsed.split(separator: ",").map(String.init).filter { $0 != id }
                 if !folded { ids.append(id) }
                 collapsed = ids.joined(separator: ",")
@@ -299,6 +306,8 @@ private struct SectionHeader: View {
     let title: String
     let count: Int
     let folded: Bool
+    /// Colors the title and count, for a section that needs you.
+    var tint: Color? = nil
     let toggle: () -> Void
 
     var body: some View {
@@ -307,15 +316,15 @@ private struct SectionHeader: View {
                 .font(.system(size: 8, weight: .bold))
                 .rotationEffect(.degrees(folded ? -90 : 0))
                 .frame(width: 10)
-            Text(title).font(.system(size: 11.5, weight: .medium))
+            Text(title).font(.system(size: 11.5, weight: tint == nil ? .medium : .semibold))
             Spacer()
             Text(verbatim: "\(count)")
                 .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                 .padding(.horizontal, 6)
                 .frame(minWidth: 20, minHeight: 17)
-                .background(Capsule().fill(Color.primary.opacity(0.08)))
+                .background(Capsule().fill((tint ?? Color.primary).opacity(tint == nil ? 0.08 : 0.16)))
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(tint.map(AnyShapeStyle.init) ?? AnyShapeStyle(.secondary))
         .padding(.horizontal, 16)
         .padding(.top, 9)
         .padding(.bottom, 3)
