@@ -71,7 +71,7 @@ struct Agent {
     let openURL: URL?
     let resumeCommand: String?
     // Used to open the chat: a running local session is focused in its terminal tab,
-    // an ended one is resumed in a new terminal window.
+    // an ended one is resumed in a new iTerm tab (or Terminal window).
     var running = true
     var cwd: String? = nil
     var worktree: String? = nil     // the git worktree folder the agent works in, e.g. "bli-1599"

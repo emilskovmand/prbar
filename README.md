@@ -29,7 +29,7 @@ The **Chat** button on a PR opens the most recent agent chat that worked on it, 
 | --- | --- |
 | Claude Code, running in iTerm2 or Terminal | Switches to its tab (first use asks for Automation permission) |
 | Claude Code, running in another app (Cursor, VS Code…) | Brings that app forward |
-| Claude Code, finished, started in a terminal | `claude --resume <id>` in a new iTerm2 window (Terminal if iTerm2 isn't installed), in the session's folder |
+| Claude Code, finished, started in a terminal | `claude --resume <id>` in a new tab of the current iTerm2 window (a new window if none is open; a Terminal window if iTerm2 isn't installed), in the session's folder |
 | Claude Code, finished, started in Claude Desktop | Claude Desktop, via `claude://resume?session=<id>` |
 | Claude Desktop session, running | Claude Desktop |
 | Codex | That thread in Codex (`codex://threads/<id>`) |

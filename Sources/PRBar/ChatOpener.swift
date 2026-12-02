@@ -1,7 +1,7 @@
 import AppKit
 
 /// Opens an agent's chat where it lives: the iTerm/Terminal tab of a running CLI session, a new
-/// terminal window or Claude Desktop for a finished one, Codex, T3 Code, or claude.ai.
+/// iTerm tab (or Terminal window) or Claude Desktop for a finished one, Codex, T3 Code, or claude.ai.
 enum ChatOpener {
 
     /// Where `open` will take the user, for tooltips.
@@ -12,7 +12,7 @@ enum ChatOpener {
         case .cloud: return usesClaudeDesktop ? "Opens in Claude Desktop" : "Opens on claude.ai"
         case .local:
             if agent.running { return agent.hostApp?.lastPathComponent == "Claude.app" ? "Opens in Claude Desktop" : "Switches to its terminal tab" }
-            return agent.source == "Desktop" ? "Opens in Claude Desktop" : "Resumes in a new terminal window"
+            return agent.source == "Desktop" ? "Opens in Claude Desktop" : "Resumes in a new terminal tab"
         }
     }
 
@@ -129,7 +129,12 @@ enum ChatOpener {
             ? """
               tell application "iTerm2"
                   activate
-                  set w to (create window with default profile)
+                  if (count of windows) is 0 then
+                      set w to (create window with default profile)
+                  else
+                      set w to current window
+                      tell w to create tab with default profile
+                  end if
                   tell current session of w to write text "\(escape(cmd))"
               end tell
               return true
