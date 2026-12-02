@@ -141,17 +141,24 @@ final class CodexAgents {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return (.idle, nil) }
         defer { try? handle.close() }
         let size = (try? handle.seekToEnd()) ?? 0
-        try? handle.seek(toOffset: size > 256_000 ? size - 256_000 : 0)
+        let tailStart = size > 256_000 ? size - 256_000 : 0
+        try? handle.seek(toOffset: tailStart)
         let tail = (try? handle.readToEnd()) ?? Data()
 
+        // The tail's first line is cut off unless the tail is the whole file.
+        let lines = tail.split(separator: newline, omittingEmptySubsequences: false)
+        let events = lines.dropFirst(tailStart > 0 ? 1 : 0).compactMap(Self.event)
+
+        // A task that has logged more than the tail since it started (long tool output) has its
+        // task_started before the tail, so the state at the tail's start comes from the file before it.
         var inTask = false
+        if tailStart > 0, !events.contains(where: { Self.boundaries.contains($0.type) }) {
+            inTask = taskOpen(handle, path: t.rolloutPath, before: tailStart, lineRest: lines.first.map { Data($0) } ?? Data())
+        }
+
         var awaitingApproval = false
         var lastPrompt: String?
-        for line in tail.split(separator: UInt8(ascii: "\n")) {
-            guard let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
-                  obj["type"] as? String == "event_msg",
-                  let payload = obj["payload"] as? [String: Any],
-                  let type = payload["type"] as? String else { continue }
+        for (type, payload) in events {
             switch type {
             case "task_started": inTask = true; awaitingApproval = false
             case "task_complete", "turn_aborted": inTask = false; awaitingApproval = false
@@ -166,6 +173,61 @@ final class CodexAgents {
             return (awaitingApproval ? .needsYou : .working, lastPrompt)
         }
         return (.idle, lastPrompt)
+    }
+
+    private let newline = UInt8(ascii: "\n")
+    private static let boundaries: Set<String> = ["task_started", "task_complete", "turn_aborted"]
+
+    /// An event_msg line's payload type and payload.
+    private static func event(_ line: Data.SubSequence) -> (type: String, payload: [String: Any])? {
+        guard let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+              obj["type"] as? String == "event_msg",
+              let payload = obj["payload"] as? [String: Any],
+              let type = payload["type"] as? String else { return nil }
+        return (type, payload)
+    }
+
+    /// Per rollout file: the offset scanned up to and whether a task was open there. The log is only
+    /// appended to, so a later scan only reads back to that offset instead of to the file's start.
+    private var openTaskCache: [String: (offset: UInt64, open: Bool)] = [:]
+
+    /// Whether the last task boundary before `offset` is a task_started, read backwards in chunks.
+    /// `lineRest` is the part of the line `offset` falls in that lies after it, which counts as before.
+    private func taskOpen(_ handle: FileHandle, path: String, before offset: UInt64, lineRest: Data) -> Bool {
+        // The cached scan covered everything before its offset, including the line that offset falls in.
+        var floor: UInt64 = 0
+        var fallback = false
+        if let cached = openTaskCache[path], cached.offset <= offset {
+            floor = cached.offset
+            fallback = cached.open
+        }
+        let chunkSize: UInt64 = 1 << 20
+        var end = offset
+        var carry = lineRest
+        var found: Bool?
+        while found == nil && end > floor {
+            let start = max(floor, end > chunkSize ? end - chunkSize : 0)
+            try? handle.seek(toOffset: start)
+            let chunk = ((try? handle.read(upToCount: Int(end - start))) ?? Data()) + carry
+            var lines = chunk.split(separator: newline, omittingEmptySubsequences: false)
+            // The first line began before `start`: it's finished by the next chunk, or, at the
+            // floor, it's the line the cached scan already counted.
+            if start > 0 { carry = Data(lines.removeFirst()) }
+            found = Self.lastBoundary(in: lines)
+            end = start
+        }
+        let open = found ?? fallback
+        openTaskCache[path] = (offset, open)
+        return open
+    }
+
+    /// True for task_started, false for task_complete or turn_aborted, nil if the lines hold neither.
+    private static func lastBoundary(in lines: [Data.SubSequence]) -> Bool? {
+        let markers = boundaries.map { Data($0.utf8) }
+        for line in lines.reversed() where markers.contains(where: { line.range(of: $0) != nil }) {
+            if let (type, _) = event(line), boundaries.contains(type) { return type == "task_started" }
+        }
+        return nil
     }
 
     private var codexRunning: (running: Bool, at: Date)?
