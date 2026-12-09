@@ -12,7 +12,9 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 # Stamp the version from git (e.g. 0.1.4, or 0.1.4-2-gabc123 between releases) for the update check.
 VERSION=$(git describe --tags --always 2>/dev/null | sed 's/^v//')
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION:-0.0.0-dev}" "$APP/Contents/Info.plist"
-codesign --force --sign - "$APP" >/dev/null
+# Ad-hoc signed, but required to match only the bundle id, so macOS keeps PRBar's Accessibility and
+# Automation permissions across builds instead of tying them to one build's hash.
+codesign --force --sign - -r='designated => identifier "dk.blissbudget.prbar"' "$APP" >/dev/null
 echo "Built $APP"
 
 if [[ "${1:-}" == "--install" ]]; then

@@ -169,7 +169,14 @@ enum ChatOpener {
         let prompt = !askedForAccessibility
         askedForAccessibility = true
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
-        guard AXIsProcessTrustedWithOptions(options) else { return }
+        guard AXIsProcessTrustedWithOptions(options) else {
+            // macOS asks only once: if PRBar is listed but its switch belongs to an older build, it
+            // doesn't ask at all. From the second try, show the list so it can be switched off and on.
+            if !prompt, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                NSWorkspace.shared.open(url)
+            }
+            return
+        }
 
         // Each step waits for Antigravity to be in front, and stops if something else comes forward,
         // so the keys never land in another app.
