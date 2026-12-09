@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 
 /// Opens an agent's chat where it lives: the iTerm/Terminal tab of a running CLI session, a new
 /// iTerm tab (or Terminal window) or Claude Desktop for a finished one, Codex, T3 Code, Antigravity, or claude.ai.
@@ -9,7 +10,7 @@ enum ChatOpener {
         switch agent.kind {
         case .codex: return "Opens in Codex"
         case .t3: return "Opens in T3 Code"
-        case .antigravity: return "Opens Antigravity"
+        case .antigravity: return agent.searchTitle == nil ? "Opens Antigravity" : "Opens in Antigravity"
         case .cloud: return usesClaudeDesktop ? "Opens in Claude Desktop" : "Opens on claude.ai"
         case .local:
             if agent.running { return agent.hostApp?.lastPathComponent == "Claude.app" ? "Opens in Claude Desktop" : "Switches to its terminal tab" }
@@ -31,10 +32,7 @@ enum ChatOpener {
         case .codex, .t3, .cloud:
             if let url = agent.openURL { NSWorkspace.shared.open(url) }
         case .antigravity:
-            // Antigravity has no link to a conversation, so it comes forward as it was.
-            if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.antigravity") {
-                NSWorkspace.shared.open(app)
-            }
+            openInAntigravity(agent)
         case .local:
             if agent.running {
                 focusRunning(agent)
@@ -153,6 +151,71 @@ enum ChatOpener {
               return true
               """
         _ = runAppleScript(script)
+    }
+
+    // MARK: Antigravity
+
+    private static let antigravityID = "com.google.antigravity"
+    private static var askedForAccessibility = false
+
+    /// Antigravity has no link to a single conversation, so this brings it forward and picks the chat in
+    /// its own search: ⌘P, then "conversations:" and the title, then Return. Typing needs Accessibility
+    /// permission, which is asked for the first time; without it Antigravity just comes forward as it was.
+    private static func openInAntigravity(_ agent: Agent) {
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: antigravityID) else { return }
+        NSApp.yieldActivation(toApplicationWithBundleIdentifier: antigravityID)
+        NSWorkspace.shared.open(app)
+        guard let title = agent.searchTitle else { return }
+        let prompt = !askedForAccessibility
+        askedForAccessibility = true
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
+        guard AXIsProcessTrustedWithOptions(options) else { return }
+
+        // Each step waits for Antigravity to be in front, and stops if something else comes forward,
+        // so the keys never land in another app.
+        let steps: [(delay: TimeInterval, run: () -> Void)] = [
+            (0.4, { pressKey(0x23, flags: .maskCommand) }),   // ⌘P: the search palette
+            (0.4, { typeText("conversations:") }),            // switches it to conversations
+            (0.3, { typeText(title) }),
+            (1.2, { pressKey(0x24) }),                        // Return, once the search has answered
+        ]
+        func run(_ i: Int, waited: TimeInterval) {
+            guard i < steps.count else { return }
+            let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == antigravityID
+            if i == 0 && !frontmost {
+                // Still launching or activating.
+                if waited < 5 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { run(0, waited: waited + 0.1) } }
+                return
+            }
+            guard frontmost else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + steps[i].delay) {
+                guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == antigravityID else { return }
+                steps[i].run()
+                run(i + 1, waited: 0)
+            }
+        }
+        run(0, waited: 0)
+    }
+
+    private static func pressKey(_ code: CGKeyCode, flags: CGEventFlags = []) {
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+            event?.flags = flags
+            event?.post(tap: .cghidEventTap)
+        }
+    }
+
+    /// Types `text` as characters, whatever the keyboard layout.
+    private static func typeText(_ text: String) {
+        for ch in text {
+            let units = Array(String(ch).utf16)
+            for down in [true, false] {
+                let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+                event?.flags = []
+                event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                event?.post(tap: .cghidEventTap)
+            }
+        }
     }
 
     // MARK: AppleScript

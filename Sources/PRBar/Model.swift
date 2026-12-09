@@ -77,6 +77,7 @@ struct Agent {
     var worktree: String? = nil     // the git worktree folder the agent works in, e.g. "bli-1599"
     var tty: String? = nil          // e.g. /dev/ttys002
     var hostApp: URL? = nil         // the app the session runs in (iTerm, Terminal, Cursor, Claude…)
+    var searchTitle: String? = nil  // Antigravity: the title its conversation search finds the chat by
     var hasCodeChanges = false      // files it edited are uncommitted, or its worktree has unpushed commits
     /// Subagents worth drawing: the running ones, the ones that just finished, and their parents.
     var subagents: [Subagent] = []

@@ -2,8 +2,9 @@ import Foundation
 import SQLite3
 
 /// Reads Antigravity conversations, read-only: titles, folders and run status from
-/// ~/.gemini/antigravity/conversation_summaries.db, and from each conversation's own database
-/// whether a step waits on you. The agents a conversation starts (sub-conversations) are its subagents.
+/// ~/.gemini/antigravity/conversation_summaries.db, from each conversation's own database whether a
+/// step waits on you, and from its saved step outputs which PR it opened. The agents a conversation
+/// starts (sub-conversations) are its subagents.
 final class AntigravityAgents {
     private let dir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".gemini/antigravity")
     private let projectsDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".gemini/config/projects")
@@ -13,6 +14,8 @@ final class AntigravityAgents {
 
     private struct Conversation {
         let id, title: String
+        /// Antigravity named it; otherwise `title` is made up from its first message.
+        let hasTitle: Bool
         let preview: String
         let parentID: String?
         let updated: Date
@@ -20,6 +23,13 @@ final class AntigravityAgents {
         let running: Bool
         let workspaceURIs: String
         let projectID: String
+    }
+
+    /// A PR a conversation opened with `gh pr create`.
+    private struct CreatedPR {
+        let repo: String
+        let number: Int
+        let head: String
     }
 
     func poll() -> [Agent] {
@@ -35,7 +45,7 @@ final class AntigravityAgents {
             let state: AgentState =
                 ([c] + tree).contains(where: hasWaitingSteps) ? .needsYou
                 : (c.running || tree.contains(where: \.running)) ? .working : .idle
-            var agent = makeAgent(c, state: state, live: true)
+            var agent = makeAgent(c, state: state, live: true, pr: createdPR(by: [c] + tree))
             (agent.subagents, agent.finishedSubagents) = subagents(tree, of: c.id)
             return agent
         }
@@ -43,26 +53,32 @@ final class AntigravityAgents {
 
     /// Conversations from the last two weeks, for opening the latest chat on a PR. State isn't read here.
     func history() -> [Agent] {
-        conversations(updatedSince: Date().addingTimeInterval(-14 * 86400), limit: 400)
-            .filter { $0.parentID == nil }
-            .map { makeAgent($0, state: .idle, live: false) }
+        let all = conversations(updatedSince: Date().addingTimeInterval(-14 * 86400), limit: 400)
+        let children = Dictionary(grouping: all.filter { $0.parentID != nil }, by: { $0.parentID! })
+        let ids = Set(all.map(\.id))
+        cacheLock.withLock { prCache = prCache.filter { ids.contains($0.key) } }
+        return all.filter { $0.parentID == nil }.map { c in
+            makeAgent(c, state: .idle, live: false, pr: createdPR(by: [c] + descendants(of: c.id, in: children)))
+        }
     }
 
-    private func makeAgent(_ c: Conversation, state: AgentState, live: Bool) -> Agent {
+    private func makeAgent(_ c: Conversation, state: AgentState, live: Bool, pr: CreatedPR?) -> Agent {
         let cwd = folder(of: c)
         let worktree = cwd.flatMap(worktreeName(containing:))
         // Only a worktree's branch is the conversation's own; a shared checkout's is whatever was
         // checked out last, and a finished conversation's may have moved on since.
         let branch = live && worktree != nil ? cwd.flatMap(checkedOutBranch(in:)) : nil
-        return Agent(
+        var agent = Agent(
             id: "antigravity:\(c.id)", kind: .antigravity, source: "Antigravity", name: c.title, state: state,
             detail: c.preview.isEmpty || c.preview == c.title ? nil : oneLine(c.preview),
-            lastActivity: c.updated, prRepo: nil, prNumber: nil,
-            branches: branch.map { [$0] } ?? [],
+            lastActivity: c.updated, prRepo: pr?.repo, prNumber: pr?.number,
+            branches: [pr?.head, branch].compactMap { $0 },
             ticket: cwd.flatMap { ticketID(in: ($0 as NSString).lastPathComponent) } ?? branch.flatMap(ticketID(in:))
-                ?? ticketID(in: c.title),
+                ?? pr.flatMap { ticketID(in: $0.head) } ?? ticketID(in: c.title),
             openURL: nil, resumeCommand: nil, running: live && state != .idle, cwd: cwd, worktree: worktree
         )
+        agent.searchTitle = c.hasTitle ? c.title : nil
+        return agent
     }
 
     // MARK: Summaries database
@@ -102,6 +118,7 @@ final class AntigravityAgents {
             result.append(Conversation(
                 id: id,
                 title: title.isEmpty ? (preview.isEmpty ? "Untitled conversation" : oneLine(preview)) : title,
+                hasTitle: !title.isEmpty,
                 preview: preview,
                 parentID: parent.isEmpty ? nil : parent,
                 updated: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4)),
@@ -159,11 +176,7 @@ final class AntigravityAgents {
     /// A step waiting on you: a permission, or a plan or file to review.
     private func hasWaitingSteps(_ c: Conversation) -> Bool {
         let db = dir.appendingPathComponent("conversations/\(c.id).db")
-        // Writes land in the -wal file until a checkpoint moves them into the database.
-        let modified = [db, URL(fileURLWithPath: db.path + "-wal")]
-            .compactMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
-            .max()
-        guard let modified else { return false }
+        guard let modified = modificationDate(of: db) else { return false }
         if let cached = waitingCache[c.id], cached.modified == modified { return cached.waiting }
 
         var handle: OpaquePointer?
@@ -178,6 +191,59 @@ final class AntigravityAgents {
         let waiting = sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) != 0
         waitingCache[c.id] = (modified, waiting)
         return waiting
+    }
+
+    // MARK: Created PRs
+
+    /// Guards the caches that both `poll` and `history` use; they run on different queues.
+    private let cacheLock = NSLock()
+    /// Per conversation: when its steps folder last changed, and the PR it had opened by then.
+    private var prCache: [String: (modified: Date, pr: CreatedPR?)] = [:]
+
+    /// The PR the conversation opened, else the one the nearest of its sub-conversations opened.
+    private func createdPR(by conversations: [Conversation]) -> CreatedPR? {
+        conversations.lazy.compactMap(createdPR(in:)).first
+    }
+
+    /// gh prints "Creating pull request for <head> into <base> in <owner>/<repo>", a spinner, and then
+    /// the PR's URL.
+    private static let ghCreated = try! NSRegularExpression(
+        pattern: #"pull request for (\S+) into \S+ in \S+[\s\S]*?https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)"#
+    )
+
+    /// Read from the output Antigravity saves for each step in brain/<id>/.system_generated/steps/<n>/output.txt:
+    /// the conversation's database can't be opened while Antigravity has the conversation loaded.
+    /// The last PR opened wins.
+    private func createdPR(in c: Conversation) -> CreatedPR? {
+        let steps = dir.appendingPathComponent("brain/\(c.id)/.system_generated/steps")
+        // A step's folder is added when it runs, which changes the folder's date.
+        guard let modified = (try? steps.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        else { return nil }
+        if let cached = cacheLock.withLock({ prCache[c.id] }), cached.modified == modified { return cached.pr }
+
+        let indexes = ((try? FileManager.default.contentsOfDirectory(atPath: steps.path)) ?? [])
+            .compactMap(Int.init).sorted()
+        var pr: CreatedPR?
+        for i in indexes {
+            let file = steps.appendingPathComponent("\(i)/output.txt")
+            guard let data = try? Data(contentsOf: file), data.range(of: Data("pull request for ".utf8)) != nil
+            else { continue }
+            let text = String(decoding: data, as: UTF8.self)
+            let ns = text as NSString
+            for m in Self.ghCreated.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                guard let number = Int(ns.substring(with: m.range(at: 3))) else { continue }
+                pr = CreatedPR(repo: ns.substring(with: m.range(at: 2)), number: number, head: ns.substring(with: m.range(at: 1)))
+            }
+        }
+        cacheLock.withLock { prCache[c.id] = (modified, pr) }
+        return pr
+    }
+
+    /// Writes land in the -wal file until a checkpoint moves them into the database.
+    private func modificationDate(of db: URL) -> Date? {
+        [db, URL(fileURLWithPath: db.path + "-wal")]
+            .compactMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+            .max()
     }
 
     // MARK: Folders
@@ -201,13 +267,13 @@ final class AntigravityAgents {
         let url = projectsDir.appendingPathComponent("\(id).json")
         guard let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         else { return nil }
-        if let cached = projectFolders[id], cached.modified == modified { return cached.folder }
+        if let cached = cacheLock.withLock({ projectFolders[id] }), cached.modified == modified { return cached.folder }
         let json = (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let resources = (json?["projectResources"] as? [String: Any])?["resources"] as? [[String: Any]] ?? []
         let folder = resources.lazy.compactMap { r in
             (r["folderUri"] as? String) ?? ((r["gitFolder"] as? [String: Any])?["folderUri"] as? String)
         }.compactMap(firstFolder(in:)).first
-        projectFolders[id] = (modified, folder)
+        cacheLock.withLock { projectFolders[id] = (modified, folder) }
         return folder
     }
 
