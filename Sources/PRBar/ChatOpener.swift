@@ -174,7 +174,8 @@ enum ChatOpener {
         // Each step waits for Antigravity to be in front, and stops if something else comes forward,
         // so the keys never land in another app.
         let steps: [(delay: TimeInterval, run: () -> Void)] = [
-            (0.4, { pressKey(0x23, flags: .maskCommand) }),   // ⌘P: the search palette
+            (0.3, { releaseKeyboard() }),
+            (0.2, { pressKey(0x23, flags: .maskCommand) }),   // ⌘P: the search palette
             (0.4, { typeText("conversations:") }),            // switches it to conversations
             (0.3, { typeText(title) }),
             (1.2, { pressKey(0x24) }),                        // Return, once the search has answered
@@ -195,6 +196,15 @@ enum ChatOpener {
             }
         }
         run(0, waited: 0)
+    }
+
+    /// The panel takes key focus when clicked without making PRBar active, so with Antigravity already
+    /// in front the keys would go to the panel. Ordering it out hands the keyboard back to Antigravity;
+    /// it comes back at once, without taking key focus.
+    private static func releaseKeyboard() {
+        guard !NSApp.isActive, let panel = NSApp.keyWindow else { return }
+        panel.orderOut(nil)
+        panel.orderFrontRegardless()
     }
 
     private static func pressKey(_ code: CGKeyCode, flags: CGEventFlags = []) {
