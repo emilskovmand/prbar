@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import os
 
 /// Opens an agent's chat where it lives: the iTerm/Terminal tab of a running CLI session, a new
 /// iTerm tab (or Terminal window) or Claude Desktop for a finished one, Codex, T3 Code, Antigravity, or claude.ai.
@@ -156,6 +157,8 @@ enum ChatOpener {
     // MARK: Antigravity
 
     private static let antigravityID = "com.google.antigravity"
+    /// `log show --predicate 'subsystem == "dk.blissbudget.prbar"'` shows how far opening a chat got.
+    private static let log = Logger(subsystem: "dk.blissbudget.prbar", category: "chat")
     private static var askedForAccessibility = false
 
     /// Antigravity has no link to a single conversation, so this brings it forward and picks the chat in
@@ -169,7 +172,9 @@ enum ChatOpener {
         let prompt = !askedForAccessibility
         askedForAccessibility = true
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
-        guard AXIsProcessTrustedWithOptions(options) else {
+        let trusted = AXIsProcessTrustedWithOptions(options)
+        log.notice("Antigravity chat: trusted=\(trusted, privacy: .public) postEvents=\(CGPreflightPostEventAccess(), privacy: .public) prompted=\(prompt, privacy: .public) frontmost=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-", privacy: .public)")
+        guard trusted else {
             // macOS asks only once: if PRBar is listed but its switch belongs to an older build, it
             // doesn't ask at all. From the second try, show the list so it can be switched off and on.
             if !prompt, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
@@ -188,16 +193,22 @@ enum ChatOpener {
             (1.2, { pressKey(0x24) }),                        // Return, once the search has answered
         ]
         func run(_ i: Int, waited: TimeInterval) {
-            guard i < steps.count else { return }
+            guard i < steps.count else { log.notice("Antigravity chat: all steps ran"); return }
             let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == antigravityID
             if i == 0 && !frontmost {
                 // Still launching or activating.
                 if waited < 5 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { run(0, waited: waited + 0.1) } }
+                else { log.notice("Antigravity chat: Antigravity never came to the front") }
                 return
             }
-            guard frontmost else { return }
+            guard frontmost else { log.notice("Antigravity chat: stopped before step \(i, privacy: .public), Antigravity left the front"); return }
             DispatchQueue.main.asyncAfter(deadline: .now() + steps[i].delay) {
-                guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == antigravityID else { return }
+                let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-"
+                guard front == antigravityID else {
+                    log.notice("Antigravity chat: stopped at step \(i, privacy: .public), \(front, privacy: .public) is in front")
+                    return
+                }
+                log.notice("Antigravity chat: step \(i, privacy: .public), PRBar key window: \(NSApp.keyWindow != nil, privacy: .public)")
                 steps[i].run()
                 run(i + 1, waited: 0)
             }
