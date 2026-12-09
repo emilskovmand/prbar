@@ -54,11 +54,11 @@ enum AgentState: Int, Comparable {
 }
 
 struct Agent {
-    enum Kind { case local, cloud, codex, t3 }
+    enum Kind { case local, cloud, codex, t3, antigravity }
 
     let id: String
     let kind: Kind
-    let source: String         // shown in the panel: CLI, Desktop, VS Code, Codex, T3 Code, Cloud
+    let source: String         // shown in the panel: CLI, Desktop, VS Code, Codex, T3 Code, Antigravity, Cloud
     let name: String
     let state: AgentState
     let detail: String?        // last prompt / turn summary

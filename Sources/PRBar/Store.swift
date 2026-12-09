@@ -51,6 +51,7 @@ final class Store: ObservableObject {
     private(set) var localAgents: [Agent] = []
     private(set) var cloudAgents: [Agent] = []
     private(set) var codexAgents: [Agent] = []
+    private(set) var antigravityAgents: [Agent] = []
     private var history: [Agent] = []
     private var t3Chats: [T3Agents.Chat] = []
 
@@ -58,12 +59,14 @@ final class Store: ObservableObject {
     private let cloud = CloudAgents()
     private let codex = CodexAgents()
     private let t3 = T3Agents()
+    private let antigravity = AntigravityAgents()
     private let sessionHistory = SessionHistory()
     private let localQueue = DispatchQueue(label: "prbar.local")
     private let githubQueue = DispatchQueue(label: "prbar.github")
     private let cloudQueue = DispatchQueue(label: "prbar.cloud")
     private let codexQueue = DispatchQueue(label: "prbar.codex")
     private let t3Queue = DispatchQueue(label: "prbar.t3")
+    private let antigravityQueue = DispatchQueue(label: "prbar.antigravity")
     private let historyQueue = DispatchQueue(label: "prbar.history")
     private var githubInFlight = false
     /// Sources still polling; a slow poll is skipped rather than queued behind itself.
@@ -93,13 +96,14 @@ final class Store: ObservableObject {
         schedule(every: 15) { [weak self] in self?.refreshCloud() }
         schedule(every: 2) { [weak self] in self?.refreshCodex() }
         schedule(every: 2) { [weak self] in self?.refreshT3() }
+        schedule(every: 2) { [weak self] in self?.refreshAntigravity() }
         schedule(every: 60) { [weak self] in self?.refreshHistory() }
     }
 
     func refreshAll() {
         refreshing = true
         refreshStarted = Date()
-        refreshLocal(); refreshGitHub(); refreshCloud(); refreshCodex(); refreshT3()
+        refreshLocal(); refreshGitHub(); refreshCloud(); refreshCodex(); refreshT3(); refreshAntigravity()
     }
 
     func setOpenAtLogin(_ on: Bool) {
@@ -223,10 +227,27 @@ final class Store: ObservableObject {
         }
     }
 
+    private func refreshAntigravity() {
+        guard polling.insert("antigravity").inserted else { return }
+        antigravityQueue.async { [weak self] in
+            guard let self else { return }
+            let agents = self.antigravity.poll()
+            DispatchQueue.main.async {
+                self.polling.remove("antigravity")
+                let finished = self.antigravityAgents.contains { old in
+                    old.state == .working && agents.first { $0.id == old.id }?.state != .working
+                }
+                self.antigravityAgents = agents
+                if finished { self.refreshGitHub() }
+                self.publish()
+            }
+        }
+    }
+
     private func refreshHistory() {
         historyQueue.async { [weak self] in
             guard let self else { return }
-            let past = self.sessionHistory.poll() + self.codex.history()
+            let past = self.sessionHistory.poll() + self.codex.history() + self.antigravity.history()
             DispatchQueue.main.async {
                 self.history = past
                 self.publish()
@@ -260,7 +281,7 @@ final class Store: ObservableObject {
     private func visibleAgents() -> [Agent] {
         let listedT3 = t3Chats.filter(\.listed)
         let nativeIDs = Set(listedT3.flatMap(\.nativeSessionIDs))
-        let standalone = (localAgents + codexAgents).filter { !nativeIDs.contains($0.id) }
+        let standalone = (localAgents + codexAgents + antigravityAgents).filter { !nativeIDs.contains($0.id) }
         return standalone + listedT3.map(\.agent) + cloudAgents.filter { match($0) != nil || isRecent($0) }
     }
 
@@ -356,7 +377,8 @@ final class Store: ObservableObject {
         localAgents = local.poll()
         codexAgents = codex.poll()
         t3Chats = t3.poll()
-        history = sessionHistory.poll() + codex.history()
+        antigravityAgents = antigravity.poll()
+        history = sessionHistory.poll() + codex.history() + antigravity.history()
         do {
             (prs, mergedPRs) = try GitHub.fetchMyPRs()
             githubUpdated = Date()
@@ -374,6 +396,7 @@ final class Store: ObservableObject {
         cloudAgents = Demo.cloudAgents
         codexAgents = Demo.codexAgents
         t3Chats = []
+        antigravityAgents = []
         history = []
         reviewRequested = Demo.reviewRequested
         reviewUpdated = Demo.reviewUpdated
