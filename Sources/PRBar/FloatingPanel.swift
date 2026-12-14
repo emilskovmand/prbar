@@ -16,6 +16,9 @@ final class PanelVisibility: ObservableObject {
 final class FloatingPanel<Content: View>: NSPanel {
     private var topLeft: NSPoint = .zero
     private var clickMonitor: Any?
+    private var keyMonitor: Any?
+    /// Gets key presses while the panel is the key window; returns true for keys it used.
+    var onKeyDown: ((NSEvent) -> Bool)?
     private var observers: [NSObjectProtocol] = []
     private var sizeObservation: NSKeyValueObservation?
 
@@ -80,6 +83,14 @@ final class FloatingPanel<Content: View>: NSPanel {
         makeKeyAndOrderFront(nil)
         PanelVisibility.shared.visible = true
 
+        // Arrow keys and Return would otherwise go to whatever control SwiftUI focused, or nowhere.
+        if keyMonitor == nil {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, event.window === self, self.onKeyDown?(event) == true else { return event }
+                return nil
+            }
+        }
+
         // A click in any other app closes the panel, like a popover.
         clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             guard !Self.keepOpen else { return }
@@ -92,6 +103,8 @@ final class FloatingPanel<Content: View>: NSPanel {
     func hide() {
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
         clickMonitor = nil
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
         orderOut(nil)
         PanelVisibility.shared.visible = false
     }

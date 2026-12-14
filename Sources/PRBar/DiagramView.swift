@@ -6,13 +6,19 @@ struct DiagramView: View {
     let agents: [Store.LinkedAgent]
     let isFocused: (Agent) -> Bool
 
-    var body: some View {
-        let idleCutoff = Date().addingTimeInterval(-10 * 60)
+    /// The agents drawn as trees (busy, or with a subagent running), and the ones idle for under 10 minutes listed below.
+    static func groups(_ agents: [Store.LinkedAgent], now: Date = Date()) -> (trees: [Store.LinkedAgent], idle: [Store.LinkedAgent]) {
+        let idleCutoff = now.addingTimeInterval(-10 * 60)
         let trees = agents.filter { $0.agent.state != .idle || $0.agent.runningSubagents > 0 }
         let idle = agents.filter { linked in
             let agent = linked.agent
             return agent.state == .idle && agent.runningSubagents == 0 && (agent.lastActivity ?? .distantPast) > idleCutoff
         }
+        return (trees, idle)
+    }
+
+    var body: some View {
+        let (trees, idle) = Self.groups(agents)
 
         VStack(alignment: .leading, spacing: 8) {
             if trees.isEmpty {

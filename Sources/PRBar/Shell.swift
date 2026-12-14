@@ -11,6 +11,8 @@ enum Shell {
 
     struct Failure: Error, CustomStringConvertible {
         let description: String
+        /// The exit status, or nil when the command didn't finish (timed out, or couldn't start).
+        var status: Int32? = nil
     }
 
     static func run(_ args: [String], cwd: String? = nil, timeout: TimeInterval = 30) throws -> Data {
@@ -26,20 +28,22 @@ enum Shell {
         p.standardError = err
         try p.run()
 
-        // Read before waiting so a large output cannot fill the pipe and deadlock.
-        var data = Data()
-        let reader = DispatchQueue(label: "shell-read")
+        // Read both pipes before waiting, so a large output on either cannot fill it and deadlock.
+        var data = Data(), errData = Data()
         let group = DispatchGroup()
         group.enter()
-        reader.async { data = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+        DispatchQueue.global(qos: .utility).async { data = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+        group.enter()
+        DispatchQueue.global(qos: .utility).async { errData = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
         if group.wait(timeout: .now() + timeout) == .timedOut {
             p.terminate()
             throw Failure(description: "\(args.first ?? "") timed out")
         }
         p.waitUntilExit()
         if p.terminationStatus != 0 {
-            let msg = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            throw Failure(description: msg.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n").first ?? "exit \(p.terminationStatus)")
+            let msg = String(decoding: errData, as: UTF8.self)
+            let firstLine = msg.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n").first ?? ""
+            throw Failure(description: firstLine.isEmpty ? "exit \(p.terminationStatus)" : firstLine, status: p.terminationStatus)
         }
         return data
     }

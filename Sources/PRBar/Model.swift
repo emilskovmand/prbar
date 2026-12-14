@@ -1,6 +1,6 @@
 import Foundation
 
-struct PullRequest {
+struct PullRequest: Equatable {
     let repo: String
     let number: Int
     let title: String
@@ -17,6 +17,8 @@ struct PullRequest {
     var createdAt: Date? = nil
     var lastCommitAt: Date? = nil
     var mergedAt: Date? = nil
+    /// The commit the PR's branch points at.
+    var headSha: String? = nil
 
     enum CI { case passing, failing, pending, none }
 
@@ -31,17 +33,23 @@ struct PullRequest {
 }
 
 /// Someone else's PR in your review queue.
-struct ReviewPR: Identifiable {
+struct ReviewPR: Identifiable, Equatable {
     let pr: PullRequest
     /// When your review was last requested.
     let requestedAt: Date?
     /// Your latest review: APPROVED, CHANGES_REQUESTED, COMMENTED…
     let myReview: String?
     let myReviewAt: Date?
+    /// The commit your latest review was on.
+    var myReviewCommit: String? = nil
 
     var id: String { pr.key }
 
+    /// The branch moved on from the commit you reviewed. A commit's date is when it was written, not
+    /// pushed, so a rebase or an old commit pushed after your review only shows by its id; the dates
+    /// are the fallback when GitHub doesn't say which commit the review was on.
     var hasNewCommits: Bool {
+        if let reviewed = myReviewCommit, let head = pr.headSha { return reviewed != head }
         guard let commit = pr.lastCommitAt, let review = myReviewAt else { return false }
         return commit > review
     }
@@ -53,12 +61,12 @@ enum AgentState: Int, Comparable {
     static func < (a: AgentState, b: AgentState) -> Bool { a.rawValue < b.rawValue }
 }
 
-struct Agent {
+struct Agent: Equatable {
     enum Kind { case local, cloud, codex, t3, antigravity }
 
     let id: String
-    let kind: Kind
-    let source: String         // shown in the panel: CLI, Desktop, VS Code, Codex, T3 Code, Antigravity, Cloud
+    var kind: Kind
+    var source: String         // shown in the panel: CLI, Desktop, VS Code, Codex, T3 Code, Antigravity, Cloud
     let name: String
     let state: AgentState
     let detail: String?        // last prompt / turn summary
@@ -68,7 +76,7 @@ struct Agent {
     let prNumber: Int?
     let branches: [String]
     let ticket: String?        // e.g. "bli-1637"
-    let openURL: URL?
+    var openURL: URL?
     let resumeCommand: String?
     // Used to open the chat: a running local session is focused in its terminal tab,
     // an ended one is resumed in a new iTerm tab (or Terminal window).
@@ -84,10 +92,19 @@ struct Agent {
     var finishedSubagents = 0       // every subagent of the session that isn't running any more
 
     var runningSubagents: Int { subagents.filter(\.running).count }
+
+    /// The same session as T3 Code runs it: it opens at its T3 thread instead of a terminal.
+    func hostedByT3(at url: URL) -> Agent {
+        var agent = self
+        agent.kind = .t3
+        agent.source = "T3 Code"
+        agent.openURL = url
+        return agent
+    }
 }
 
 /// An agent started by another agent (Claude Code's Agent tool, or a skill that runs in a fork).
-struct Subagent: Identifiable {
+struct Subagent: Identifiable, Equatable {
     let id: String
     /// The subagent that started it; nil when the main agent did.
     let parentID: String?
@@ -108,11 +125,20 @@ struct Subagent: Identifiable {
     }
 }
 
-/// Pulls a Linear-style ticket id ("bli-1637") out of a branch, path or title.
+/// Pulls a Linear-style ticket id ("bli-1637") out of a branch, path or title, skipping words that
+/// only look like one ("utf-8", "sha-256", "iso-8601").
 func ticketID(in text: String) -> String? {
-    guard let r = text.range(of: #"(?i)\b[a-z]{2,6}-\d{2,6}\b"#, options: .regularExpression) else { return nil }
-    return text[r].lowercased()
+    let pattern = #"(?i)(?<![a-z0-9])([a-z]{2,6})-(\d{2,6})(?![a-z0-9])"#
+    guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+    for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+        guard let whole = Range(match.range, in: text), let prefix = Range(match.range(at: 1), in: text) else { continue }
+        if notTicketPrefixes.contains(text[prefix].lowercased()) { continue }
+        return text[whole].lowercased()
+    }
+    return nil
 }
+
+private let notTicketPrefixes: Set<String> = ["utf", "ucs", "sha", "iso", "rfc", "ipv", "http", "win", "es", "ecma", "md", "aes", "rsa", "cve"]
 
 /// The folder name of the linked git worktree that `path` is in ("…/.claude/worktrees/bli-1599" → "bli-1599"),
 /// or nil in a main checkout or outside git. A worktree's `.git` is a file pointing into the main
@@ -175,4 +201,27 @@ func parseISO(_ s: String?) -> Date? {
     // The cloud API uses microsecond precision, which ISO8601DateFormatter rejects.
     let trimmed = s.replacingOccurrences(of: #"(\.\d{3})\d+"#, with: "$1", options: .regularExpression)
     return isoFormatter.date(from: trimmed)
+}
+
+/// How long to wait before polling a source again: its usual interval while it works, and after
+/// failures a delay that starts at `retry` and doubles up to `maxDelay`.
+struct Backoff {
+    let interval: TimeInterval
+    let retry: TimeInterval
+    let maxDelay: TimeInterval
+    private(set) var failures = 0
+
+    init(interval: TimeInterval, retry: TimeInterval, maxDelay: TimeInterval) {
+        self.interval = interval
+        self.retry = retry
+        self.maxDelay = maxDelay
+    }
+
+    var delay: TimeInterval {
+        guard failures > 0 else { return interval }
+        return min(maxDelay, retry * pow(2, Double(min(failures - 1, 16))))
+    }
+
+    mutating func succeeded() { failures = 0 }
+    mutating func failed() { failures += 1 }
 }

@@ -7,8 +7,8 @@ final class LocalAgents {
 
     /// What we have learned from a transcript so far; only appended bytes are read on later polls.
     private struct TranscriptState {
-        var path: URL
-        var offset: UInt64 = 0
+        var reader: LineReader
+        var path: URL { reader.url }
         var prRepo: String?
         var prNumber: Int?
         var title: String?
@@ -112,18 +112,13 @@ final class LocalAgents {
 
     /// The session's terminal device and the outermost app among its ancestors (iTerm, Cursor, Claude…).
     private static func host(of pid: Int32) -> (tty: String?, app: URL?) {
-        func ps(_ field: String, _ pid: Int32) -> String? {
-            (try? Shell.run(["ps", "-o", "\(field)=", "-p", "\(pid)"], timeout: 3))
-                .flatMap { String(data: $0, encoding: .utf8) }?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        let tty = ps("tty", pid).flatMap { $0.isEmpty || $0 == "??" ? nil : "/dev/" + $0 }
+        let tty = Processes.tty(of: pid)
 
         var app: URL?
         var current = pid
         for _ in 0..<12 {
-            guard let parent = ps("ppid", current).flatMap({ Int32($0) }), parent > 1 else { break }
-            let comm = ps("comm", parent) ?? ""
+            guard let parent = Processes.parent(of: current), parent > 1 else { break }
+            let comm = Processes.path(of: parent) ?? ""
             if let r = comm.range(of: ".app/") {
                 app = URL(fileURLWithPath: String(comm[..<r.lowerBound]) + ".app")
             } else if comm.contains("/iTerm2/iTermServer") {
@@ -146,25 +141,15 @@ final class LocalAgents {
         // Entering a worktree moves the transcript to that worktree's project folder, so look again once it's gone.
         let missing = transcripts[sessionId].map { !FileManager.default.fileExists(atPath: $0.path.path) } ?? true
         if missing, let path = findTranscript(sessionId) {
-            transcripts[sessionId] = TranscriptState(path: path)
+            transcripts[sessionId] = TranscriptState(reader: LineReader(url: path))
         }
-        guard var t = transcripts[sessionId],
-              let handle = try? FileHandle(forReadingFrom: t.path) else { return transcripts[sessionId] }
-        defer { try? handle.close() }
+        guard var t = transcripts[sessionId] else { return nil }
+        // Polls come every second, so a long transcript is read a few megabytes per poll.
+        guard let read = t.reader.read(limit: 4 << 20) else { return t }
+        if read.restarted { t = TranscriptState(reader: t.reader) }
 
-        let size = (try? handle.seekToEnd()) ?? 0
-        if size < t.offset { t = TranscriptState(path: t.path) }  // rewritten
-        guard size > t.offset else { return t }
-        try? handle.seek(toOffset: t.offset)
-        guard let chunk = try? handle.readToEnd() else { return t }
-
-        // Only consume complete lines; a partial last line is picked up next poll.
-        guard let lastNewline = chunk.lastIndex(of: UInt8(ascii: "\n")) else { return t }
-        let complete = chunk[chunk.startIndex...lastNewline]
-        t.offset += UInt64(complete.count)
-
-        for line in complete.split(separator: UInt8(ascii: "\n")) {
-            guard let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { continue }
+        for line in read.lines {
+            guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
             if let cwd = obj["cwd"] as? String { t.cwd = cwd }
             if let ts = parseISO(obj["timestamp"] as? String) { t.lastTimestamp = ts }
             switch obj["type"] as? String {

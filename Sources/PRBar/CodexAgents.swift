@@ -232,10 +232,10 @@ final class CodexAgents {
 
     private var codexRunning: (running: Bool, at: Date)?
 
-    /// Asked at most every 15 seconds: it starts a process, and polls come every 2.
+    /// Asked at most every 15 seconds, since polls come every 2.
     private func isCodexRunning() -> Bool {
         if let c = codexRunning, -c.at.timeIntervalSinceNow < 15 { return c.running }
-        let running = (try? Shell.run(["pgrep", "-i", "codex"], timeout: 5)) != nil
+        let running = Processes.anyNamed(containing: "codex")
         codexRunning = (running, Date())
         return running
     }

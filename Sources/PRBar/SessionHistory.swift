@@ -1,17 +1,33 @@
 import Foundation
 
 /// Indexes recent Claude Code transcripts (including sessions that have ended) so a PR can
-/// open the latest chat that worked on it. Files are re-read only when they change.
+/// open the latest chat that worked on it. Only what was appended since the last poll is read.
 final class SessionHistory {
-    private let projects = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".claude/projects")
+    private let projects: URL
     private let window: TimeInterval = 14 * 86400
 
-    private struct Entry {
-        let modified: Date
-        let agent: Agent?
+    /// What a transcript has said so far.
+    struct Summary {
+        var reader: LineReader
+        var modified: Date?
+        var prNumber: Int?
+        var prRepo: String?
+        var title: String?
+        var cwd: String?
+        var entrypoint: String?
+        /// Built when the file changes, since finding its worktree walks the disk.
+        var agent: Agent?
+
+        init(url: URL) {
+            reader = LineReader(url: url)
+        }
     }
 
-    private var cache: [String: Entry] = [:]
+    private var cache: [String: Summary] = [:]
+
+    init(projects: URL = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".claude/projects")) {
+        self.projects = projects
+    }
 
     func poll() -> [Agent] {
         let fm = FileManager.default
@@ -26,13 +42,14 @@ final class SessionHistory {
                 guard let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
                       modified > cutoff else { continue }
                 seen.insert(file.path)
-                if let cached = cache[file.path], cached.modified == modified {
-                    if let a = cached.agent { agents.append(a) }
-                    continue
+                var summary = cache[file.path] ?? Summary(url: file)
+                if summary.modified != modified {
+                    Self.update(&summary)
+                    summary.modified = modified
+                    summary.agent = Self.agent(from: summary, modified: modified)
+                    cache[file.path] = summary
                 }
-                let agent = Self.parse(file, modified: modified)
-                cache[file.path] = Entry(modified: modified, agent: agent)
-                if let agent { agents.append(agent) }
+                if let agent = summary.agent { agents.append(agent) }
             }
         }
         cache = cache.filter { seen.contains($0.key) }
@@ -41,45 +58,48 @@ final class SessionHistory {
 
     private static let markers = ["\"type\":\"pr-link\"", "\"type\":\"ai-title\"", "\"type\":\"custom-title\""]
         .map { Data($0.utf8) }
+    private static let cwdMarker = Data("\"cwd\":\"".utf8)
 
-    /// Only lines carrying a marker are JSON-decoded; cwd and branch come from the last lines.
-    private static func parse(_ file: URL, modified: Date) -> Agent? {
-        guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return nil }
-        let lines = data.split(separator: UInt8(ascii: "\n"))
-
-        var prNumber: Int?, prRepo: String?, title: String?
-        for line in lines where markers.contains(where: { line.range(of: $0) != nil }) {
-            guard let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { continue }
-            switch obj["type"] as? String {
-            case "pr-link": prNumber = obj["prNumber"] as? Int; prRepo = obj["prRepository"] as? String
-            case "ai-title": title = obj["aiTitle"] as? String ?? title
-            case "custom-title": title = obj["customTitle"] as? String ?? title
-            default: break
+    /// Reads the lines appended since the last update. Only lines carrying a marker are JSON-decoded,
+    /// and of the rest only the newest that has a cwd.
+    static func update(_ summary: inout Summary) {
+        while let read = summary.reader.read() {
+            if read.restarted { summary = Summary(url: summary.reader.url); continue }
+            for line in read.lines where markers.contains(where: { line.range(of: $0) != nil }) {
+                guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+                switch obj["type"] as? String {
+                case "pr-link": summary.prNumber = obj["prNumber"] as? Int; summary.prRepo = obj["prRepository"] as? String
+                case "ai-title": summary.title = obj["aiTitle"] as? String ?? summary.title
+                case "custom-title": summary.title = obj["customTitle"] as? String ?? summary.title
+                default: break
+                }
             }
+            for line in read.lines.reversed() where line.range(of: cwdMarker) != nil {
+                guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                      let cwd = obj["cwd"] as? String else { continue }
+                summary.cwd = cwd
+                summary.entrypoint = obj["entrypoint"] as? String
+                break
+            }
+            if !read.more { break }
         }
+    }
 
-        var cwd: String?, entrypoint: String?
-        for line in lines.suffix(200).reversed() {
-            guard let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
-                  let c = obj["cwd"] as? String else { continue }
-            cwd = c
-            entrypoint = obj["entrypoint"] as? String
-            break
-        }
+    static func agent(from summary: Summary, modified: Date) -> Agent? {
         // Sessions that never did anything (no title, no PR) aren't worth offering.
-        guard let cwd, title != nil || prNumber != nil else { return nil }
-
-        let sessionId = file.deletingPathExtension().lastPathComponent
+        guard let cwd = summary.cwd, summary.title != nil || summary.prNumber != nil else { return nil }
+        let title = summary.title
+        let sessionId = summary.reader.url.deletingPathExtension().lastPathComponent
         return Agent(
             id: sessionId,
             kind: .local,
-            source: claudeSource(for: entrypoint),
+            source: claudeSource(for: summary.entrypoint),
             name: title.map(oneLine) ?? sessionId,
             state: .idle,
             detail: nil,
             lastActivity: modified,
-            prRepo: prRepo,
-            prNumber: prNumber,
+            prRepo: summary.prRepo,
+            prNumber: summary.prNumber,
             // Not the branch: in a shared checkout it's whatever was checked out, not what the session worked on.
             branches: [],
             ticket: ticketID(in: (cwd as NSString).lastPathComponent) ?? title.flatMap(ticketID(in:)),

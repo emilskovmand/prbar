@@ -5,13 +5,16 @@ import SwiftUI
 /// so the panel stays open and several PRs can be opened in a row.
 struct PanelView: View {
     enum Tab: String { case mine, review, diagram }
+    static let tabKey = "tab"
+    static let collapsedKey = "collapsedSections"
 
     @ObservedObject var store: Store
     @ObservedObject var updater: Updater
     @ObservedObject var focus: FocusTracker
-    @AppStorage("tab") private var tab: Tab = .mine
+    @ObservedObject var navigator: PanelNavigator
+    @AppStorage(tabKey) private var tab: Tab = .mine
     /// Section ids the user folded away, comma-separated.
-    @AppStorage("collapsedSections") private var collapsed = ""
+    @AppStorage(collapsedKey) private var collapsed = ""
     @AppStorage(keepPanelOpenKey) private var keepOpen = false
     @AppStorage(notificationsEnabledKey) private var notificationsOn = true
     @State private var contentHeight: CGFloat = 0
@@ -21,21 +24,27 @@ struct PanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    switch tab {
-                    case .mine: mine
-                    case .review: review
-                    case .diagram: DiagramView(agents: store.agents) { focus.isFocused($0) }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        switch tab {
+                        case .mine: mine
+                        case .review: review
+                        case .diagram: DiagramView(agents: store.agents) { focus.isFocused($0) }
+                        }
                     }
+                    .padding(.bottom, 6)
+                    .background(GeometryReader { g in
+                        Color.clear.preference(key: HeightKey.self, value: g.size.height)
+                    })
                 }
-                .padding(.bottom, 6)
-                .background(GeometryReader { g in
-                    Color.clear.preference(key: HeightKey.self, value: g.size.height)
-                })
+                .frame(height: min(max(contentHeight, 44), maxHeight))
+                .onPreferenceChange(HeightKey.self) { contentHeight = $0 }
+                .onChange(of: navigator.selection) { _, selected in
+                    if let selected { proxy.scrollTo(selected) }
+                }
             }
-            .frame(height: min(max(contentHeight, 44), maxHeight))
-            .onPreferenceChange(HeightKey.self) { contentHeight = $0 }
+            .environment(\.selectedRow, navigator.selection)
 
             Divider()
             footer
@@ -72,7 +81,7 @@ struct PanelView: View {
             }
         }
         if store.ready.isEmpty && store.drafts.isEmpty && store.merged.isEmpty {
-            EmptyLine(text: store.githubUpdated == nil ? "Loading…" : "No open pull requests")
+            EmptyLine(text: emptyText("No open pull requests"))
         }
         if !store.ready.isEmpty {
             section("ready", "Ready for review", store.ready.count, divider: !store.yourTurn.isEmpty) {
@@ -99,7 +108,7 @@ struct PanelView: View {
 
     @ViewBuilder private var review: some View {
         if store.reviewRequested.isEmpty && store.reviewUpdated.isEmpty {
-            EmptyLine(text: store.githubUpdated == nil ? "Loading…" : "Nothing waiting for your review")
+            EmptyLine(text: emptyText("Nothing waiting for your review"))
         }
         if !store.reviewRequested.isEmpty {
             section("requested", "Requested from you", store.reviewRequested.count, divider: false) {
@@ -111,6 +120,12 @@ struct PanelView: View {
                 ForEach(store.reviewUpdated) { ReviewRow(item: $0, requested: false) }
             }
         }
+    }
+
+    /// Until GitHub has answered once, an empty tab is loading, or couldn't load (the footer says why).
+    private func emptyText(_ loaded: String) -> String {
+        guard store.githubUpdated == nil else { return loaded }
+        return store.githubError == nil ? "Loading…" : "Couldn't load from GitHub"
     }
 
     private func section<Rows: View>(_ id: String, _ title: String, _ count: Int, divider: Bool, tint: Color? = nil,
@@ -138,7 +153,9 @@ struct PanelView: View {
             HStack(spacing: 12) {
                 Text("Updated \(store.githubUpdated.map { relativeTime($0) + " ago" } ?? "—")")
                     .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    // GitHub is asked every 45 seconds, so older PRs mean it hasn't answered for a while.
+                    .foregroundStyle(isStale ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                    .help(isStale ? "GitHub hasn't answered for a while; the PRs shown may be out of date" : "")
                 Spacer()
                 Button { store.refreshAll(); updater.check() } label: {
                     if store.refreshing {
@@ -183,6 +200,10 @@ struct PanelView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
+    }
+
+    private var isStale: Bool {
+        store.githubUpdated.map { -$0.timeIntervalSinceNow > 180 } ?? false
     }
 }
 
@@ -284,7 +305,8 @@ private struct TabSwitch: View {
         }
         .padding(2)
         .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.07)))
-        .help(reviewCount > 0 ? "\(reviewCount) PR\(reviewCount == 1 ? "" : "s") waiting for your review" : "")
+        .help((reviewCount > 0 ? "\(reviewCount) PR\(reviewCount == 1 ? "" : "s") waiting for your review\n" : "")
+              + "⌘1, ⌘2, ⌘3 switch tabs; ↑ ↓ and Return pick a row")
     }
 
     private func segment<Label: View>(_ value: PanelView.Tab, @ViewBuilder label: () -> Label) -> some View {
@@ -298,6 +320,25 @@ private struct TabSwitch: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel(value))
+        .accessibilityHint(accessibilityHint(value))
+        .accessibilityAddTraits(tab == value ? .isSelected : [])
+    }
+
+    private func accessibilityLabel(_ value: PanelView.Tab) -> String {
+        switch value {
+        case .mine: return "Mine"
+        case .review: return "Review, \(reviewCount) waiting for you"
+        case .diagram: return "Diagram, \(runningSubagents) subagent\(runningSubagents == 1 ? "" : "s") running"
+        }
+    }
+
+    private func accessibilityHint(_ value: PanelView.Tab) -> String {
+        switch value {
+        case .mine: return "Command 1"
+        case .review: return "Command 2"
+        case .diagram: return "Command 3"
+        }
     }
 }
 
@@ -330,6 +371,11 @@ private struct SectionHeader: View {
         .padding(.bottom, 3)
         .contentShape(Rectangle())
         .onTapGesture(perform: toggle)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title), \(count)")
+        .accessibilityValue(folded ? "Folded" : "Unfolded")
+        .accessibilityAddTraits([.isHeader, .isButton])
+        .accessibilityAction { toggle() }
     }
 }
 
@@ -346,25 +392,36 @@ struct EmptyLine: View {
 }
 
 /// Hover highlight plus a click action, shared by every row. A focused row (the chat in the
-/// terminal tab you're in, or its PR) is tinted like a selection.
+/// terminal tab you're in, or its PR) is tinted like a selection; the row picked with the arrow keys
+/// gets an outline. VoiceOver reads the row as one button.
 struct RowButton: ViewModifier {
     var focused = false
+    /// The row's `PanelNavigator` id, for keyboard selection and scrolling to it.
+    var id: String? = nil
     let action: () -> Void
     @State private var hovered = false
+    @Environment(\.selectedRow) private var selectedRow
+
+    private var selected: Bool { id != nil && id == selectedRow }
 
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 7).fill(fill))
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.accentColor.opacity(selected ? 0.8 : 0), lineWidth: 1.5))
             .contentShape(Rectangle())
             .onHover { hovered = $0 }
             .onTapGesture(perform: action)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { action() }
+            .id(id)
     }
 
     private var fill: Color {
         if focused { return Color.accentColor.opacity(hovered ? 0.2 : 0.13) }
-        return hovered ? Color.primary.opacity(0.07) : .clear
+        return hovered || selected ? Color.primary.opacity(0.07) : .clear
     }
 }
 
@@ -440,15 +497,57 @@ private struct CIIcon: View {
         .font(.system(size: 14))
         .frame(width: 16)
         .padding(.top, 1)
+        .accessibilityLabel(label)
+    }
+
+    private var label: String {
+        switch ci {
+        case .passing: return "Checks passing"
+        case .failing: return "Checks failing"
+        case .pending: return "Checks running"
+        case .none: return "No checks"
+        }
     }
 }
 
-/// CI and merge problems, shared by both tabs.
+/// CI and merge problems for the review queue: what has to be fixed first, then checks still running.
 private func problemTags(_ pr: PullRequest) -> [Tag] {
     var tags: [Tag] = []
     if pr.checksFailed > 0 { tags.append(Tag(text: "\(pr.checksFailed) failing", color: Indicator.failing.color)) }
-    if pr.checksPending > 0 { tags.append(Tag(text: "\(pr.checksPending) running", color: .yellow)) }
     if pr.mergeable == "CONFLICTING" { tags.append(Tag(text: "Conflicts", color: Indicator.failing.color)) }
+    if pr.checksPending > 0 { tags.append(Tag(text: "\(pr.checksPending) running", color: .yellow)) }
+    return tags
+}
+
+/// A PR row's tags, most actionable first, since the last ones are cut short when space runs out:
+/// an agent waiting on you, then what blocks the merge, then what's in progress, then whether it's ready.
+func prTags(_ row: Store.Row) -> [Tag] {
+    let pr = row.pr
+    let agentState = row.agents.map(\.state).min()
+    var tags: [Tag] = []
+    if agentState == .needsYou { tags.append(Tag(text: "Agent needs you", color: Indicator.needsYou.color)) }
+    if pr.checksFailed > 0 { tags.append(Tag(text: "\(pr.checksFailed) failing", color: Indicator.failing.color)) }
+    if pr.mergeable == "CONFLICTING" { tags.append(Tag(text: "Conflicts", color: Indicator.failing.color)) }
+    if pr.reviewDecision == "CHANGES_REQUESTED" { tags.append(Tag(text: "Changes requested", color: .orange)) }
+    if pr.unresolvedThreads > 0 { tags.append(Tag(text: "\(pr.unresolvedThreads) unresolved", color: .orange)) }
+    if pr.checksPending > 0 { tags.append(Tag(text: "\(pr.checksPending) running", color: .yellow)) }
+    let blocked = pr.checksFailed > 0 || pr.checksPending > 0 || pr.mergeable == "CONFLICTING"
+        || pr.reviewDecision == "CHANGES_REQUESTED" || pr.unresolvedThreads > 0
+    if pr.reviewDecision == "APPROVED" && blocked { tags.append(Tag(text: "Approved", color: .green)) }
+
+    switch agentState {
+    case .working: tags.append(Tag(text: "Agent working", color: Indicator.working.color))
+    case .watching: tags.append(Tag(text: "Agent watching", color: Indicator.watching.color))
+    default: break
+    }
+
+    if !blocked && !pr.isDraft && pr.ci != .pending {
+        if pr.reviewDecision == "REVIEW_REQUIRED" {
+            tags.append(Tag(text: "Awaiting review"))
+        } else if pr.mergeable == "MERGEABLE" {
+            tags.append(Tag(text: "Ready to merge"))
+        }
+    }
     return tags
 }
 
@@ -459,41 +558,33 @@ private struct PRRow: View {
     private var pr: PullRequest { row.pr }
 
     var body: some View {
+        let tags = prTags(row)
         HStack(alignment: .top, spacing: 10) {
             CIIcon(ci: pr.ci)
             PRLines(pr: pr, tags: tags)
             Spacer(minLength: 6)
             if let chat = row.latestChat { ChatButton(agent: chat) }
         }
-        .modifier(RowButton(focused: focused) { Browser.open(pr.url) })
-        .help(([pr.repo + " · " + pr.headRef, pr.title] + row.agents.map { "\($0.source) agent: \($0.name)" })
+        .modifier(RowButton(focused: focused, id: PanelNavigator.id(pr: pr)) { Browser.open(pr.url) })
+        .modifier(ChatAction(agent: row.latestChat))
+        // Tags that don't fit are cut short in the row, so the tooltip lists them all.
+        .help(([pr.repo + " · " + pr.headRef, pr.title, tags.map(\.text).joined(separator: " · ")]
+               + row.agents.map { "\($0.source) agent: \($0.name)" })
+            .filter { !$0.isEmpty }
             .joined(separator: "\n"))
     }
+}
 
-    /// Only what needs attention; a PR with nothing in the way says it's ready to merge.
-    private var tags: [Tag] {
-        var tags = problemTags(pr)
-        if pr.reviewDecision == "CHANGES_REQUESTED" { tags.append(Tag(text: "Changes requested", color: .orange)) }
-        if pr.unresolvedThreads > 0 { tags.append(Tag(text: "\(pr.unresolvedThreads) unresolved", color: .orange)) }
-        let blocked = !tags.isEmpty
-        if pr.reviewDecision == "APPROVED" && blocked { tags.append(Tag(text: "Approved", color: .green)) }
+/// VoiceOver reads a row as one button, which hides its Chat button; this offers it as an action.
+private struct ChatAction: ViewModifier {
+    let agent: Agent?
 
-        // The most urgent agent on this PR; idle agents don't get a tag.
-        switch row.agents.map(\.state).min() {
-        case .needsYou: tags.append(Tag(text: "Agent needs you", color: Indicator.needsYou.color))
-        case .working: tags.append(Tag(text: "Agent working", color: Indicator.working.color))
-        case .watching: tags.append(Tag(text: "Agent watching", color: Indicator.watching.color))
-        default: break
+    func body(content: Content) -> some View {
+        if let agent {
+            content.accessibilityAction(named: "Open latest chat") { ChatOpener.open(agent) }
+        } else {
+            content
         }
-
-        if !blocked && !pr.isDraft && pr.ci != .pending {
-            if pr.reviewDecision == "REVIEW_REQUIRED" {
-                tags.append(Tag(text: "Awaiting review"))
-            } else if pr.mergeable == "MERGEABLE" {
-                tags.append(Tag(text: "Ready to merge"))
-            }
-        }
-        return tags
     }
 }
 
@@ -513,7 +604,8 @@ private struct MergedRow: View {
             Spacer(minLength: 6)
             if let chat = row.latestChat { ChatButton(agent: chat) }
         }
-        .modifier(RowButton(focused: focused) { Browser.open(pr.url) })
+        .modifier(RowButton(focused: focused, id: PanelNavigator.id(pr: pr)) { Browser.open(pr.url) })
+        .modifier(ChatAction(agent: row.latestChat))
         .help("\(pr.repo) · \(pr.headRef)\n\(pr.title)")
     }
 }
@@ -539,6 +631,7 @@ private struct MergeIcon: View {
                 context.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)), with: .color(color))
             }
         }
+        .accessibilityLabel("Merged")
     }
 }
 
@@ -557,8 +650,8 @@ private struct ReviewRow: View {
             Avatar(login: pr.author)
                 .padding(.top, 1)
         }
-        .modifier(RowButton { Browser.open(pr.url) })
-        .help("\(pr.repo) · @\(pr.author) · opened \(relativeTime(pr.createdAt)) ago\n\(pr.title)")
+        .modifier(RowButton(id: PanelNavigator.id(review: item)) { Browser.open(pr.url) })
+        .help("\(pr.repo) · @\(pr.author) · opened \(relativeTime(pr.createdAt)) ago\n\(pr.title)\n\(tags.map(\.text).joined(separator: " · "))")
     }
 
     private var tags: [Tag] {
@@ -650,7 +743,7 @@ struct AgentRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            dot.frame(width: 16, height: 16)
+            dot.frame(width: 16, height: 16).accessibilityHidden(true)  // the state is read from the right side
             VStack(alignment: .leading, spacing: 2) {
                 Text(agent.name)
                     .font(.system(size: 13, weight: idle ? .regular : .medium))
@@ -679,7 +772,7 @@ struct AgentRow: View {
             Spacer(minLength: 6)
             trailing.font(.system(size: 11, weight: idle ? .regular : .medium)).padding(.top, 1)
         }
-        .modifier(RowButton(focused: focused) { ChatOpener.open(agent) })
+        .modifier(RowButton(focused: focused, id: PanelNavigator.id(agent: agent)) { ChatOpener.open(agent) })
         .help([agent.name, agent.detail, agent.cwd.map { (agent.worktree == nil ? "In " : "In worktree ") + abbreviatingHome($0) }, ChatOpener.destination(for: agent)]
             .compactMap { $0 }.joined(separator: "\n\n"))
     }

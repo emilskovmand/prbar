@@ -3,7 +3,7 @@ import ServiceManagement
 
 /// Polls every source, links agents to PRs, and publishes the result for the panel and menu bar title.
 final class Store: ObservableObject {
-    struct Row: Identifiable {
+    struct Row: Identifiable, Equatable {
         let pr: PullRequest
         let agents: [Agent]
         /// The most recently active chat on this PR, running or ended, for the "open chat" button.
@@ -11,7 +11,7 @@ final class Store: ObservableObject {
         var id: String { pr.key }
     }
 
-    struct LinkedAgent: Identifiable {
+    struct LinkedAgent: Identifiable, Equatable {
         let agent: Agent
         let pr: PullRequest?
         var id: String { agent.id }
@@ -36,6 +36,7 @@ final class Store: ObservableObject {
     @Published private(set) var reviewUpdated: [ReviewPR] = []
     @Published private(set) var counts = Counts()
     @Published private(set) var githubError: String?
+    /// Nil also without a claude.ai login: then there are simply no cloud sessions.
     @Published private(set) var cloudError: String?
     @Published private(set) var reviewError: String?
     @Published private(set) var githubUpdated: Date?
@@ -43,7 +44,7 @@ final class Store: ObservableObject {
     @Published private(set) var refreshing = false
     @Published private(set) var openAtLogin = SMAppService.mainApp.status == .enabled
 
-    /// Called on the main thread after every update, for the menu bar title.
+    /// Called on the main thread after an update that changed what the panel shows.
     var onChange: (() -> Void)?
 
     private(set) var prs: [PullRequest] = []
@@ -54,6 +55,8 @@ final class Store: ObservableObject {
     private(set) var antigravityAgents: [Agent] = []
     private var history: [Agent] = []
     private var t3Chats: [T3Agents.Chat] = []
+    /// Claude Code and Codex sessions T3 Code runs, by session id, with the link to their T3 thread.
+    var t3ThreadURLs: [String: URL] = [:]
 
     private let local = LocalAgents()
     private let cloud = CloudAgents()
@@ -74,7 +77,23 @@ final class Store: ObservableObject {
     private var refreshStarted = Date.distantPast
     private var menuOpen = false
     private var publishPending = false
+    private var lastRedraw = Date.distantPast
+    /// The review queue changed since the last publish, which the notifier has to see.
+    private var reviewChanged = false
     private var timers: [Timer] = []
+
+    // GitHub's API is rate limited and PRs change slowly; a failure (often no network yet at login)
+    // is retried after 5 seconds, then less often.
+    private var githubBackoff = Backoff(interval: 45, retry: 5, maxDelay: 45)
+    private var githubDue = Date.distantPast
+    // Cloud sessions change by the minute. Without a login there's nothing to ask for, and a failing
+    // endpoint (it's internal and may change) is asked less and less often.
+    private var cloudBackoff = Backoff(interval: 15, retry: 30, maxDelay: 300)
+    private var cloudDue = Date.distantPast
+    private var cloudUpdated: Date?
+    private static let noLoginRecheck: TimeInterval = 300
+    /// Cloud sessions older than this are dropped while the source fails, rather than shown as current.
+    private static let cloudStaleAfter: TimeInterval = 600
 
     func start() {
         // SwiftUI updates an open Menu's items whenever the panel redraws, and that closes an open
@@ -91,9 +110,12 @@ final class Store: ObservableObject {
             if self.publishPending { self.publish() }
         }
         // Agents change by the second; PRs don't, and GitHub's API is rate limited.
-        schedule(every: 1) { [weak self] in self?.refreshLocal() }
-        schedule(every: 45) { [weak self] in self?.refreshGitHub() }
-        schedule(every: 15) { [weak self] in self?.refreshCloud() }
+        schedule(every: 1) { [weak self] in
+            guard let self else { return }
+            self.refreshLocal()
+            if Date() >= self.githubDue { self.refreshGitHub() }
+            if Date() >= self.cloudDue { self.refreshCloud() }
+        }
         schedule(every: 2) { [weak self] in self?.refreshCodex() }
         schedule(every: 2) { [weak self] in self?.refreshT3() }
         schedule(every: 2) { [weak self] in self?.refreshAntigravity() }
@@ -147,7 +169,8 @@ final class Store: ObservableObject {
         githubInFlight = true
         githubQueue.async { [weak self] in
             let result = Result { try GitHub.fetchMyPRs() }
-            let review = Result { try GitHub.fetchReviewQueue() }
+            // Without your PRs (no network, no login), the review queue would fail the same way.
+            let review = result.flatMap { _ in Result { try GitHub.fetchReviewQueue() } }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.githubInFlight = false
@@ -155,9 +178,14 @@ final class Store: ObservableObject {
                 case .success(let mine):
                     self.prs = mine.open; self.mergedPRs = mine.merged
                     self.githubError = nil; self.githubUpdated = Date()
-                case .failure(let e): self.githubError = "\(e)"
+                    self.githubBackoff.succeeded()
+                case .failure(let e):
+                    // The last PRs stay listed; the footer says how old they are.
+                    self.githubError = GitHub.describe(e)
+                    self.githubBackoff.failed()
                 }
-                self.setReview(review)
+                self.githubDue = Date().addingTimeInterval(self.githubBackoff.delay)
+                if case .success = result { self.setReview(review) }
                 self.publish()
                 self.endRefreshing()
             }
@@ -175,26 +203,45 @@ final class Store: ObservableObject {
     private func setReview(_ result: Result<(requested: [ReviewPR], updated: [ReviewPR]), Error>) {
         switch result {
         case .success(let queue):
-            reviewRequested = queue.requested
-            reviewUpdated = queue.updated
+            if reviewRequested != queue.requested || reviewUpdated != queue.updated {
+                reviewRequested = queue.requested
+                reviewUpdated = queue.updated
+                reviewChanged = true
+            }
             reviewError = nil
-        case .failure(let e): reviewError = "\(e)"
+        case .failure(let e): reviewError = GitHub.describe(e)
         }
     }
 
     private func refreshCloud() {
         guard polling.insert("cloud").inserted else { return }
+        cloudDue = .distantFuture  // until this poll answers
         cloudQueue.async { [weak self] in
             guard let self else { return }
             let result = Result { try self.cloud.poll() }
             DispatchQueue.main.async {
                 self.polling.remove("cloud")
-                switch result {
-                case .success(let agents): self.cloudAgents = agents; self.cloudError = nil
-                case .failure(let e): self.cloudError = "\(e)"
-                }
+                self.applyCloud(result)
                 self.publish()
             }
+        }
+    }
+
+    func applyCloud(_ result: Result<[Agent], Error>, now: Date = Date()) {
+        switch result {
+        case .success(let agents):
+            cloudAgents = agents; cloudError = nil; cloudUpdated = now
+            cloudBackoff.succeeded()
+            cloudDue = now.addingTimeInterval(cloudBackoff.delay)
+        case .failure(CloudAgents.Failure.noLogin):
+            // Not signed in to claude.ai in Claude Code: there are no cloud sessions to show.
+            cloudAgents = []; cloudError = nil; cloudUpdated = nil
+            cloudDue = now.addingTimeInterval(Self.noLoginRecheck)
+        case .failure(let e):
+            cloudError = "\(e)"
+            cloudBackoff.failed()
+            cloudDue = now.addingTimeInterval(cloudBackoff.delay)
+            if let updated = cloudUpdated, now.timeIntervalSince(updated) > Self.cloudStaleAfter { cloudAgents = [] }
         }
     }
 
@@ -215,12 +262,13 @@ final class Store: ObservableObject {
         guard polling.insert("t3").inserted else { return }
         t3Queue.async { [weak self] in
             guard let self else { return }
-            let chats = self.t3.poll()
+            let snapshot = self.t3.poll()
             DispatchQueue.main.async {
                 self.polling.remove("t3")
-                let workingIDs = Set(chats.filter { $0.agent.state == .working }.map { $0.agent.id })
+                let workingIDs = Set(snapshot.chats.filter { $0.agent.state == .working }.map { $0.agent.id })
                 let finished = self.t3Chats.contains { $0.agent.state == .working && !workingIDs.contains($0.agent.id) }
-                self.t3Chats = chats
+                self.t3Chats = snapshot.chats
+                self.t3ThreadURLs = snapshot.threadURLs
                 if finished { self.refreshGitHub() }
                 self.publish()
             }
@@ -259,22 +307,44 @@ final class Store: ObservableObject {
         guard !menuOpen else { publishPending = true; return }
         publishPending = false
         let rows = link()
-        ready = rows.open.filter { !$0.pr.isDraft }
-        drafts = rows.open.filter { $0.pr.isDraft }
-        merged = rows.merged
-        agents = sortAgents(visibleAgents()).map { LinkedAgent(agent: $0, pr: match($0)) }
-        yourTurn = agents.filter { $0.agent.state == .needsYou }
+        let linked = sortAgents(visibleAgents()).map { LinkedAgent(agent: $0, pr: match($0)) }
+        let turn = linked.filter { $0.agent.state == .needsYou }
             .sorted { ($0.agent.lastActivity ?? .distantPast) > ($1.agent.lastActivity ?? .distantPast) }
-        counts = Counts(
-            needsYou: yourTurn.count,
+        let ready = rows.open.filter { !$0.pr.isDraft }
+        let drafts = rows.open.filter { $0.pr.isDraft }
+        let counts = Counts(
+            needsYou: turn.count,
             ready: ready.count,
             drafts: drafts.count,
             // Red in the panel: a red ✗ for failing CI or red "conflicts" text.
             failing: prs.filter { $0.ci == .failing || $0.mergeable == "CONFLICTING" }.count,
-            agentsRunning: agents.filter { $0.agent.state == .working || $0.agent.state == .watching }.count,
-            subagentsRunning: agents.reduce(0) { $0 + $1.agent.runningSubagents }
+            agentsRunning: linked.filter { $0.agent.state == .working || $0.agent.state == .watching }.count,
+            subagentsRunning: linked.reduce(0) { $0 + $1.agent.runningSubagents }
         )
-        onChange?()
+
+        // Local sources poll every second or two and mostly find nothing new; assigning an unchanged
+        // value would still redraw the panel and rerun everything that watches the store.
+        var changed = reviewChanged
+        reviewChanged = false
+        func set<Value: Equatable>(_ path: ReferenceWritableKeyPath<Store, Value>, _ value: Value) {
+            guard self[keyPath: path] != value else { return }
+            self[keyPath: path] = value
+            changed = true
+        }
+        set(\.ready, ready)
+        set(\.drafts, drafts)
+        set(\.merged, rows.merged)
+        set(\.agents, linked)
+        set(\.yourTurn, turn)
+        set(\.counts, counts)
+        if changed {
+            lastRedraw = Date()
+            onChange?()
+        } else if -lastRedraw.timeIntervalSinceNow > 20 {
+            // Rows show "3m ago" style times, which only move on a redraw.
+            lastRedraw = Date()
+            objectWillChange.send()
+        }
     }
 
     /// Active local chats, plus cloud sessions on an open PR or active in the last few days.
@@ -282,7 +352,15 @@ final class Store: ObservableObject {
         let listedT3 = t3Chats.filter(\.listed)
         let nativeIDs = Set(listedT3.flatMap(\.nativeSessionIDs))
         let standalone = (localAgents + codexAgents + antigravityAgents).filter { !nativeIDs.contains($0.id) }
-        return standalone + listedT3.map(\.agent) + cloudAgents.filter { match($0) != nil || isRecent($0) }
+        return standalone.map(openedWhereItRuns) + listedT3.map(\.agent)
+            + cloudAgents.filter { match($0) != nil || isRecent($0) }
+    }
+
+    /// A Claude Code or Codex session that T3 Code runs (its own chats' subagents included) opens at
+    /// its T3 thread; only T3 can show it, since it has no terminal tab and no chat of its own.
+    func openedWhereItRuns(_ agent: Agent) -> Agent {
+        guard agent.kind == .local || agent.kind == .codex, let url = t3ThreadURLs[agent.id] else { return agent }
+        return agent.hostedByT3(at: url)
     }
 
     // MARK: Linking
@@ -305,7 +383,7 @@ final class Store: ObservableObject {
             if !liveIDs.contains(chat.agent.id) { pastByPR[pr.key, default: []].append(chat.agent) }
         }
         for agent in history where !liveIDs.contains(agent.id) {
-            if let pr = linkable(agent) { pastByPR[pr.key, default: []].append(agent) }
+            if let pr = linkable(agent) { pastByPR[pr.key, default: []].append(openedWhereItRuns(agent)) }
         }
 
         func row(_ pr: PullRequest) -> Row {
@@ -331,13 +409,7 @@ final class Store: ObservableObject {
     func match(_ agent: Agent) -> PullRequest? { match(agent, in: prs) }
 
     private func match(_ agent: Agent, in prs: [PullRequest]) -> PullRequest? {
-        if let n = agent.prNumber,
-           let pr = prs.first(where: { $0.number == n && (agent.prRepo == nil || $0.repo == agent.prRepo) }) {
-            return pr
-        }
-        if let pr = prs.first(where: { agent.branches.contains($0.headRef) }) { return pr }
-        if let t = agent.ticket, let pr = prs.first(where: { ticket(of: $0.headRef) == t }) { return pr }
-        return nil
+        Linker.match(agent, in: prs, ticket: ticket(of:))
     }
 
     /// Branch → ticket id, since linking runs on every poll for every agent and every PR.
@@ -376,15 +448,17 @@ final class Store: ObservableObject {
     func loadOnce() {
         localAgents = local.poll()
         codexAgents = codex.poll()
-        t3Chats = t3.poll()
+        let snapshot = t3.poll()
+        t3Chats = snapshot.chats
+        t3ThreadURLs = snapshot.threadURLs
         antigravityAgents = antigravity.poll()
         history = sessionHistory.poll() + codex.history() + antigravity.history()
         do {
             (prs, mergedPRs) = try GitHub.fetchMyPRs()
             githubUpdated = Date()
-        } catch { githubError = "\(error)" }
-        setReview(Result { try GitHub.fetchReviewQueue() })
-        do { cloudAgents = try cloud.poll() } catch { cloudError = "\(error)" }
+            setReview(Result { try GitHub.fetchReviewQueue() })
+        } catch { githubError = GitHub.describe(error) }
+        applyCloud(Result { try cloud.poll() })
         publish()
     }
 
@@ -396,10 +470,10 @@ final class Store: ObservableObject {
         cloudAgents = Demo.cloudAgents
         codexAgents = Demo.codexAgents
         t3Chats = []
+        t3ThreadURLs = [:]
         antigravityAgents = []
         history = []
-        reviewRequested = Demo.reviewRequested
-        reviewUpdated = Demo.reviewUpdated
+        (reviewRequested, reviewUpdated) = GitHub.sortedReviewQueue(requested: Demo.reviewRequested, reviewed: Demo.reviewUpdated)
         githubUpdated = Date(timeIntervalSinceNow: -12)
         publish()
     }

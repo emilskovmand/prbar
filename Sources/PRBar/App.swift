@@ -5,9 +5,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = Store()
     let updater = Updater()
     let focus = FocusTracker()
+    let navigator = PanelNavigator()
     private lazy var notifier = Notifier(store: store)
     private lazy var statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    private lazy var panel = FloatingPanel(rootView: PanelView(store: store, updater: updater, focus: focus))
+    private lazy var panel = FloatingPanel(rootView: PanelView(store: store, updater: updater, focus: focus, navigator: navigator))
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let button = statusItem.button {
@@ -27,6 +28,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.start()
         updater.start()
         focus.panelVisible = { [weak self] in self?.panel.isVisible ?? false }
+        panel.onKeyDown = { [weak self] event in
+            guard let self else { return false }
+            return self.navigator.handle(event, store: self.store) { self.panel.hide() }
+        }
         focus.start()
         renderTitle()
 
@@ -48,10 +53,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showPanel() {
         guard let button = statusItem.button, !panel.isVisible else { return }
+        navigator.selection = nil
         panel.show(below: button)
     }
 
+    /// The counts the menu bar shows, so it's only redrawn when one of them changes.
+    private var shownCounts: Store.Counts?
+
     private func renderTitle() {
+        guard store.counts != shownCounts else { return }
+        shownCounts = store.counts
         let (title, tip) = Self.title(for: store.counts)
         statusItem.button?.attributedTitle = title
         // The green and grey PR icons already say what this is; keep the plain icon only when there's nothing to count.

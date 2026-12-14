@@ -8,6 +8,14 @@ final class T3Agents {
         let nativeSessionIDs: Set<String>
     }
 
+    /// The chats to list, and the T3 thread link of every Claude Code or Codex session T3 runs.
+    /// Those sessions also show up as plain local agents (T3's delegated subagent threads aren't
+    /// listed as chats at all), and only T3 can open them at their thread.
+    struct Snapshot {
+        var chats: [Chat] = []
+        var threadURLs: [String: URL] = [:]
+    }
+
     private let stateDirectory: URL
 
     init(stateDirectory: URL? = nil) {
@@ -17,18 +25,23 @@ final class T3Agents {
         self.stateDirectory = stateDirectory ?? URL(fileURLWithPath: home).appendingPathComponent("userdata")
     }
 
-    func poll() -> [Chat] {
+    func poll() -> Snapshot {
         let environmentFile = stateDirectory.appendingPathComponent("environment-id")
         guard
             let environmentID = try? String(contentsOf: environmentFile, encoding: .utf8)
                 .trimmingCharacters(in: .whitespacesAndNewlines), !environmentID.isEmpty
-        else { return [] }
+        else { return Snapshot() }
 
         var db: OpaquePointer?
         let path = stateDirectory.appendingPathComponent("statev2.sqlite").path
         defer { sqlite3_close(db) }
-        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return [] }
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return Snapshot() }
         sqlite3_busy_timeout(db, 250)
+        return Snapshot(chats: chats(db, environmentID: environmentID),
+                        threadURLs: threadURLs(db, environmentID: environmentID))
+    }
+
+    private func chats(_ db: OpaquePointer?, environmentID: String) -> [Chat] {
 
         let sql = """
             SELECT thread.thread_id, thread.title, thread.updated_at, project.workspace_root,
@@ -110,6 +123,30 @@ final class T3Agents {
         return chats
     }
 
+    /// Native session id → T3 thread link, for every live thread on this machine, subagents and side chats included.
+    private func threadURLs(_ db: OpaquePointer?, environmentID: String) -> [String: URL] {
+        let sql = """
+            SELECT DISTINCT json_extract(provider.payload_json, '$.nativeThreadRef.nativeId'), thread.thread_id
+            FROM orchestration_v2_projection_provider_threads provider
+            JOIN orchestration_v2_projection_threads thread ON thread.thread_id = provider.thread_id
+            WHERE thread.deleted_at IS NULL AND provider.owner_node_id IS NULL
+              AND provider.provider IN ('claudeAgent', 'codex')
+              AND json_extract(provider.payload_json, '$.nativeThreadRef.strength') = 'strong'
+            """
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [:] }
+        defer { sqlite3_finalize(statement) }
+        var urls: [String: URL] = [:]
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let native = sqlite3_column_text(statement, 0).map({ String(cString: $0) }),
+                  let thread = sqlite3_column_text(statement, 1).map({ String(cString: $0) }),
+                  let url = Self.threadURL(environmentID: environmentID, threadID: thread)
+            else { continue }
+            urls[native] = url
+        }
+        return urls
+    }
+
     private struct PRLink: Decodable {
         let repository: String
         let number: Int
@@ -123,11 +160,22 @@ final class T3Agents {
         json.flatMap { try? JSONDecoder().decode(type, from: Data($0.utf8)) }
     }
 
-    private static func threadURL(environmentID: String, threadID: String) -> URL? {
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
-        guard let environment = environmentID.addingPercentEncoding(withAllowedCharacters: allowed),
+    /// T3's desktop link, `t3code://threads/<environment>/<thread>`. Thread ids can hold `:` and
+    /// even `%3A` (delegated tasks), so each part is encoded the way T3's own "Copy thread" link does:
+    /// everything but letters, digits, `-` and `_`.
+    static func threadURL(environmentID: String, threadID: String, host: String = "t3code://threads") -> URL? {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+        guard !environmentID.isEmpty, !threadID.isEmpty,
+            let environment = environmentID.addingPercentEncoding(withAllowedCharacters: allowed),
             let thread = threadID.addingPercentEncoding(withAllowedCharacters: allowed)
         else { return nil }
-        return URL(string: "t3code://threads/\(environment)/\(thread)")
+        return URL(string: "\(host)/\(environment)/\(thread)")
+    }
+
+    /// The same thread on T3's hosted app, which opens it in T3 Code or a browser; for Macs where
+    /// nothing handles `t3code:` links, such as T3 running only as a web app.
+    static func hostedURL(for url: URL) -> URL? {
+        guard url.scheme == "t3code", url.host == "threads" else { return nil }
+        return URL(string: "https://app.t3.codes/threads" + url.path(percentEncoded: true))
     }
 }

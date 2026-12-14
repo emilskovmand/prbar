@@ -107,10 +107,19 @@ final class CloudAgents {
         return Int(text[r].dropFirst(4))
     }
 
+    /// No keychain item, or one without a claude.ai login (an API key user), is no login at all.
     private func readToken() throws -> String? {
-        let data = try Shell.run(["security", "find-generic-password", "-s", "Claude Code-credentials", "-w"], timeout: 10)
-        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        return (obj?["claudeAiOauth"] as? [String: Any])?["accessToken"] as? String
+        let data: Data
+        do {
+            data = try Shell.run(["security", "find-generic-password", "-s", "Claude Code-credentials", "-w"], timeout: 10)
+        } catch let failure as Shell.Failure where failure.status == 44 {
+            throw Failure.noLogin  // errSecItemNotFound
+        }
+        let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard let token = (obj?["claudeAiOauth"] as? [String: Any])?["accessToken"] as? String, !token.isEmpty else {
+            throw Failure.noLogin
+        }
+        return token
     }
 
     private func syncRequest(_ req: URLRequest) throws -> (Data, Int) {

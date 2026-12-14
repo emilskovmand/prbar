@@ -29,9 +29,11 @@ enum ChatOpener {
         switch agent.kind {
         case .cloud where usesClaudeDesktop:
             // Desktop routes claude://claude.ai/code/<id> to the session's Code view.
-            if let url = URL(string: "claude://claude.ai/code/\(agent.id)") { NSWorkspace.shared.open(url) }
-        case .codex, .t3, .cloud:
-            if let url = agent.openURL { NSWorkspace.shared.open(url) }
+            if let url = URL(string: "claude://claude.ai/code/\(agent.id)") { openLink(url) }
+        case .t3:
+            if let url = agent.openURL { openLink(url, otherwise: T3Agents.hostedURL(for: url)) }
+        case .codex, .cloud:
+            if let url = agent.openURL { openLink(url) }
         case .antigravity:
             openInAntigravity(agent)
         case .local:
@@ -53,17 +55,39 @@ enum ChatOpener {
         return FileManager.default.fileExists(atPath: data.path)
     }
 
+    // MARK: Links
+
+    /// Opens an app's link to the chat, letting that app come forward: since macOS 14 an app may only
+    /// activate itself when the active app yields to it. With no app for the link, `otherwise` opens.
+    private static func openLink(_ url: URL, otherwise fallback: URL? = nil) {
+        guard let handler = NSWorkspace.shared.urlForApplication(toOpen: url) else {
+            log.notice("No app opens \(url.scheme ?? "-", privacy: .public) links")
+            if let fallback { NSWorkspace.shared.open(fallback) }
+            return
+        }
+        if let id = Bundle(url: handler)?.bundleIdentifier { NSApp.yieldActivation(toApplicationWithBundleIdentifier: id) }
+        NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            if let error { log.error("Opening a \(url.scheme ?? "-", privacy: .public) link failed: \(error, privacy: .public)") }
+        }
+    }
+
     // MARK: Running sessions
 
     private static func focusRunning(_ agent: Agent) {
         let app = agent.hostApp?.lastPathComponent
         // Since macOS 14 an app may only activate itself when the active app yields to it.
         if let id = agent.hostApp.flatMap({ Bundle(url: $0)?.bundleIdentifier }) { NSApp.yieldActivation(toApplicationWithBundleIdentifier: id) }
-        if let tty = agent.tty, app == "iTerm.app", runAppleScript(iTermSelect(tty: tty)) { return }
-        if let tty = agent.tty, app == "Terminal.app", runAppleScript(terminalSelect(tty: tty)) { return }
-        if app == "Claude.app" { openInDesktop(agent); return }
-        // Anything else (Cursor, VS Code, Ghostty…): bring the app forward.
-        if let host = agent.hostApp { NSWorkspace.shared.open(host) }
+        // Anything else (Cursor, VS Code, Ghostty…), or a tab that's gone: bring the app forward.
+        let bringForward = {
+            if app == "Claude.app" { openInDesktop(agent) } else if let host = agent.hostApp { NSWorkspace.shared.open(host) }
+        }
+        let script: String? = switch (agent.tty, app) {
+        case let (tty?, "iTerm.app"): iTermSelect(tty: tty)
+        case let (tty?, "Terminal.app"): terminalSelect(tty: tty)
+        default: nil
+        }
+        guard let script else { bringForward(); return }
+        runAppleScript(script) { found in if !found { bringForward() } }
     }
 
     /// Activation finishes after the script, and iTerm then sometimes puts its previous window back in
@@ -71,29 +95,31 @@ enum ChatOpener {
     private static func iTermSelect(tty: String) -> String {
         """
         tell application "iTerm2"
-            activate
-            repeat 10 times
-                set found to false
-                repeat with w in windows
-                    repeat with t in tabs of w
-                        repeat with s in sessions of t
-                            if tty of s is "\(escape(tty))" then
-                                select w
-                                select t
-                                select s
-                                set found to true
-                                exit repeat
-                            end if
+            with timeout of 5 seconds
+                activate
+                repeat 10 times
+                    set found to false
+                    repeat with w in windows
+                        repeat with t in tabs of w
+                            repeat with s in sessions of t
+                                if tty of s is "\(escape(tty))" then
+                                    select w
+                                    select t
+                                    select s
+                                    set found to true
+                                    exit repeat
+                                end if
+                            end repeat
+                            if found then exit repeat
                         end repeat
                         if found then exit repeat
                     end repeat
-                    if found then exit repeat
+                    if not found then return false
+                    delay 0.1
+                    if frontmost and tty of current session of current window is "\(escape(tty))" then return true
                 end repeat
-                if not found then return false
-                delay 0.1
-                if frontmost and tty of current session of current window is "\(escape(tty))" then return true
-            end repeat
-            return true
+                return true
+            end timeout
         end tell
         """
     }
@@ -101,16 +127,18 @@ enum ChatOpener {
     private static func terminalSelect(tty: String) -> String {
         """
         tell application "Terminal"
-            repeat with w in windows
-                repeat with t in tabs of w
-                    if tty of t is "\(escape(tty))" then
-                        set selected of t to true
-                        set index of w to 1
-                        activate
-                        return true
-                    end if
+            with timeout of 5 seconds
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        if tty of t is "\(escape(tty))" then
+                            set selected of t to true
+                            set index of w to 1
+                            activate
+                            return true
+                        end if
+                    end repeat
                 end repeat
-            end repeat
+            end timeout
         end tell
         return false
         """
@@ -133,25 +161,29 @@ enum ChatOpener {
         let script = iTermInstalled
             ? """
               tell application "iTerm2"
-                  activate
-                  if (count of windows) is 0 then
-                      set w to (create window with default profile)
-                  else
-                      set w to current window
-                      tell w to create tab with default profile
-                  end if
-                  tell current session of w to write text "\(escape(cmd))"
+                  with timeout of 10 seconds
+                      activate
+                      if (count of windows) is 0 then
+                          set w to (create window with default profile)
+                      else
+                          set w to current window
+                          tell w to create tab with default profile
+                      end if
+                      tell current session of w to write text "\(escape(cmd))"
+                  end timeout
               end tell
               return true
               """
             : """
               tell application "Terminal"
-                  activate
-                  do script "\(escape(cmd))"
+                  with timeout of 10 seconds
+                      activate
+                      do script "\(escape(cmd))"
+                  end timeout
               end tell
               return true
               """
-        _ = runAppleScript(script)
+        runAppleScript(script)
     }
 
     // MARK: Antigravity
@@ -248,13 +280,22 @@ enum ChatOpener {
 
     // MARK: AppleScript
 
-    /// Returns whether the script ran and returned true. The first run asks for Automation permission.
-    @discardableResult
-    private static func runAppleScript(_ source: String) -> Bool {
-        var error: NSDictionary?
-        let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
-        if let error { NSLog("PRBar: AppleScript failed: \(error)") }
-        return result?.booleanValue ?? false
+    private static let scriptQueue = DispatchQueue(label: "prbar.chat-script")
+
+    /// Runs the script in `osascript` off the main thread, one at a time, so a busy or hung terminal
+    /// can't freeze the panel, and stops it after `limit`. `done` gets whether it returned true, on
+    /// the main thread. The first run asks for Automation permission.
+    private static func runAppleScript(_ source: String, limit: TimeInterval = 15, done: @escaping (Bool) -> Void = { _ in }) {
+        scriptQueue.async {
+            var ok = false
+            do {
+                let out = try Shell.run(["osascript", "-e", source], timeout: limit)
+                ok = String(decoding: out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "true"
+            } catch {
+                log.error("AppleScript failed: \(String(describing: error), privacy: .public)")
+            }
+            DispatchQueue.main.async { done(ok) }
+        }
     }
 
     private static func escape(_ s: String) -> String {
