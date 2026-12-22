@@ -3,7 +3,7 @@ import ApplicationServices
 import os
 
 /// Opens an agent's chat where it lives: the iTerm/Terminal tab of a running CLI session, a new
-/// iTerm tab (or Terminal window) or Claude Desktop for a finished one, Codex, T3 Code, Antigravity, or claude.ai.
+/// iTerm tab (or Terminal window) or Claude Desktop for a finished one, Codex, T3 Code or Antigravity.
 enum ChatOpener {
 
     /// Where `open` will take the user, for tooltips.
@@ -12,7 +12,6 @@ enum ChatOpener {
         case .codex: return "Opens in Codex"
         case .t3: return "Opens in T3 Code"
         case .antigravity: return agent.searchTitle == nil ? "Opens Antigravity" : "Opens in Antigravity"
-        case .cloud: return usesClaudeDesktop ? "Opens in Claude Desktop" : "Opens on claude.ai"
         case .local:
             if agent.running { return agent.hostApp?.lastPathComponent == "Claude.app" ? "Opens in Claude Desktop" : "Switches to its terminal tab" }
             return agent.source == "Desktop" ? "Opens in Claude Desktop" : "Resumes in a new terminal tab"
@@ -27,12 +26,9 @@ enum ChatOpener {
         if let last = lastOpened, last.id == agent.id, Date().timeIntervalSince(last.at) < repeatWindow { return }
         lastOpened = (agent.id, Date())
         switch agent.kind {
-        case .cloud where usesClaudeDesktop:
-            // Desktop routes claude://claude.ai/code/<id> to the session's Code view.
-            if let url = URL(string: "claude://claude.ai/code/\(agent.id)") { openLink(url) }
         case .t3:
             if let url = agent.openURL { openLink(url, otherwise: T3Agents.hostedURL(for: url)) }
-        case .codex, .cloud:
+        case .codex:
             if let url = agent.openURL { openLink(url) }
         case .antigravity:
             openInAntigravity(agent)
@@ -46,13 +42,6 @@ enum ChatOpener {
                 resumeInTerminal(agent)
             }
         }
-    }
-
-    /// Claude Desktop is installed and has been used on this Mac (it creates its data folder on first run).
-    static var usesClaudeDesktop: Bool {
-        guard NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.anthropic.claudefordesktop") != nil else { return false }
-        let data = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/Claude")
-        return FileManager.default.fileExists(atPath: data.path)
     }
 
     // MARK: Links

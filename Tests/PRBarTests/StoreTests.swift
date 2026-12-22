@@ -3,7 +3,7 @@ import XCTest
 
 final class StoreTests: XCTestCase {
     func testSessionsT3RunsOpenInT3() {
-        let store = Store()
+        let store = Store(defaults: nil)
         let url = URL(string: "t3code://threads/env/thread%3Achild")!
         store.t3ThreadURLs = ["session-child": url, "codex-thread": url]
 
@@ -13,25 +13,38 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(store.openedWhereItRuns(makeAgent("codex-thread", kind: .codex)).kind, .t3)
         // Everything else opens where it did.
         XCTAssertEqual(store.openedWhereItRuns(makeAgent("terminal-session")).kind, .local)
-        XCTAssertEqual(store.openedWhereItRuns(makeAgent("session-child", kind: .cloud)).kind, .cloud)
     }
 
-    func testNoCloudLoginIsNotAnError() {
-        let store = Store()
-        store.applyCloud(.success([makeAgent("cloud", kind: .cloud)]))
-        store.applyCloud(.failure(CloudAgents.Failure.noLogin))
-        XCTAssertNil(store.cloudError)
-        XCTAssertTrue(store.cloudAgents.isEmpty)
+    func testOnlyListsPRsWorkedOnFromThisMac() {
+        let store = Store(defaults: nil)
+        store.prs = [makePR(1), makePR(2, failed: 1), makePR(3, draft: true), makePR(4, repo: "Acme/API")]
+        store.localAgents = [makeAgent(state: .working, prRepo: "acme/shop", prNumber: 1)]
+        store.chatPRs = ["acme/shop#3", "acme/api#4"]
+        store.publish()
+
+        XCTAssertEqual(store.ready.map(\.pr.number), [1, 4])
+        XCTAssertEqual(store.drafts.map(\.pr.number), [3])
+        XCTAssertEqual(store.counts, Store.Counts(ready: 2, drafts: 1, agentsRunning: 1), "#2 fails, but elsewhere")
     }
 
-    func testCloudSessionsStayThroughShortOutagesButNotLongOnes() {
-        let store = Store()
-        let start = Date()
-        store.applyCloud(.success([makeAgent("cloud", kind: .cloud)]), now: start)
-        store.applyCloud(.failure(CloudAgents.Failure.http(502)), now: start.addingTimeInterval(60))
-        XCTAssertEqual(store.cloudError, "HTTP 502")
-        XCTAssertEqual(store.cloudAgents.count, 1)
-        store.applyCloud(.failure(CloudAgents.Failure.http(502)), now: start.addingTimeInterval(700))
-        XCTAssertTrue(store.cloudAgents.isEmpty, "stale after 10 minutes")
+    func testAPRStaysListedAfterItsChatIsGone() throws {
+        let suite = "prbar-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = Store(defaults: defaults)
+        store.prs = [makePR(1), makePR(2)]
+        store.localAgents = [makeAgent(prRepo: "acme/shop", prNumber: 1)]
+        store.publish()
+
+        let relaunched = Store(defaults: defaults)
+        relaunched.publish()  // GitHub hasn't answered yet, which must not forget anything
+        relaunched.prs = [makePR(1), makePR(2)]
+        relaunched.publish()
+        XCTAssertEqual(relaunched.ready.map(\.pr.number), [1])
+
+        relaunched.prs = [makePR(2)]
+        relaunched.publish()
+        XCTAssertTrue(relaunched.localPRs.isEmpty, "GitHub no longer lists it")
     }
 }

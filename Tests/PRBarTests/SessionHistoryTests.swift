@@ -16,6 +16,7 @@ final class SessionHistoryTests: XCTestCase {
         let handle = try FileHandle(forWritingTo: file)
         try handle.seekToEnd()
         try handle.write(contentsOf: Data((#"{"type":"ai-title","aiTitle":"Fix the sync job"}"# + "\n"
+            + #"{"type":"pr-link","prNumber":41,"prRepository":"Acme/Shop"}"# + "\n"
             + #"{"type":"pr-link","prNumber":42,"prRepository":"acme/shop"}"# + "\n").utf8))
         try handle.close()
         // Modification dates are coarse; make sure this one differs from the first poll's.
@@ -31,5 +32,6 @@ final class SessionHistoryTests: XCTestCase {
         XCTAssertEqual(agent.ticket, "bli-1234")
         XCTAssertEqual(agent.cwd, "/tmp/bli-1234-sync")
         XCTAssertFalse(agent.running)
+        XCTAssertEqual(history.openedPRs, ["acme/shop#41", "acme/shop#42"])
     }
 }

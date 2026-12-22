@@ -72,9 +72,9 @@ enum Demo {
     static let localAgents = [
         syncAgent,
         giftCardAgent,
+        agent(.local, "Desktop", "Apple Pay checkout", .needsYou, ago: 180, pr: 412),
         agent(.local, "CLI", "Explain the order state machine", .idle, ago: 5 * 3600, pr: nil),
     ]
-    static let cloudAgents = [agent(.cloud, "Cloud", "Apple Pay checkout", .needsYou, ago: 180, pr: 412)]
     static let codexAgents = [agent(.codex, "Codex", "Edge caching for product images", .idle, ago: 2 * 3600, pr: 405)]
 
     static let reviewRequested = [

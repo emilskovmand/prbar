@@ -12,6 +12,8 @@ final class SessionHistory {
         var modified: Date?
         var prNumber: Int?
         var prRepo: String?
+        /// Every PR the session opened or worked on, as lowercase "owner/name#number".
+        var openedPRs: Set<String> = []
         var title: String?
         var cwd: String?
         var entrypoint: String?
@@ -24,6 +26,9 @@ final class SessionHistory {
     }
 
     private var cache: [String: Summary] = [:]
+
+    /// Every PR the sessions read by the last poll opened or worked on, as lowercase "owner/name#number".
+    var openedPRs: Set<String> { cache.values.reduce(into: []) { $0.formUnion($1.openedPRs) } }
 
     init(projects: URL = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".claude/projects")) {
         self.projects = projects
@@ -68,7 +73,12 @@ final class SessionHistory {
             for line in read.lines where markers.contains(where: { line.range(of: $0) != nil }) {
                 guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
                 switch obj["type"] as? String {
-                case "pr-link": summary.prNumber = obj["prNumber"] as? Int; summary.prRepo = obj["prRepository"] as? String
+                case "pr-link":
+                    summary.prNumber = obj["prNumber"] as? Int
+                    summary.prRepo = obj["prRepository"] as? String
+                    if let repo = summary.prRepo, let number = summary.prNumber {
+                        summary.openedPRs.insert("\(repo)#\(number)".lowercased())
+                    }
                 case "ai-title": summary.title = obj["aiTitle"] as? String ?? summary.title
                 case "custom-title": summary.title = obj["customTitle"] as? String ?? summary.title
                 default: break

@@ -82,14 +82,16 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func checkPRs() {
-        let now = Dictionary(store.prs.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        // What the panel lists, so a PR from another computer stays quiet here.
+        let listed = (store.ready + store.drafts).map(\.pr)
+        let now = Dictionary(listed.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
         let knownBefore = mergeable
         // GitHub answers UNKNOWN while it recomputes mergeability (e.g. on the first query in a while),
         // so keep the last known answer, or a long-conflicting PR "gets" conflicts again on every launch.
         mergeable = now.compactMapValues { $0.mergeable == "UNKNOWN" ? knownBefore[$0.key] : $0.mergeable }
         defer { prs = now }
         guard let before = prs else { return }
-        for pr in store.prs {
+        for pr in listed {
             guard let old = before[pr.key] else { continue }
             let subtitle = "\(pr.repo.split(separator: "/").last ?? "")#\(pr.number)"
 

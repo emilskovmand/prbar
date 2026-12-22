@@ -81,7 +81,7 @@ struct PanelView: View {
             }
         }
         if store.ready.isEmpty && store.drafts.isEmpty && store.merged.isEmpty {
-            EmptyLine(text: emptyText("No open pull requests"))
+            EmptyLine(text: store.historyLoaded ? emptyText("No open pull requests from this Mac") : "Loading…")
         }
         if !store.ready.isEmpty {
             section("ready", "Ready for review", store.ready.count, divider: !store.yourTurn.isEmpty) {
@@ -149,7 +149,6 @@ struct PanelView: View {
             if let version = updater.available { UpdateLine(updater: updater, version: version) }
             if let e = store.githubError { ErrorLine(source: "GitHub", message: e) }
             if tab == .review, let e = store.reviewError { ErrorLine(source: "Reviews", message: e) }
-            if let e = store.cloudError { ErrorLine(source: "Cloud", message: e) }
             HStack(spacing: 12) {
                 Text("Updated \(store.githubUpdated.map { relativeTime($0) + " ago" } ?? "—")")
                     .font(.system(size: 11))

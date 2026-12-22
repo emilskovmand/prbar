@@ -62,11 +62,11 @@ enum AgentState: Int, Comparable {
 }
 
 struct Agent: Equatable {
-    enum Kind { case local, cloud, codex, t3, antigravity }
+    enum Kind { case local, codex, t3, antigravity }
 
     let id: String
     var kind: Kind
-    var source: String         // shown in the panel: CLI, Desktop, VS Code, Codex, T3 Code, Antigravity, Cloud
+    var source: String         // shown in the panel: CLI, Desktop, VS Code, Codex, T3 Code, Antigravity
     let name: String
     let state: AgentState
     let detail: String?        // last prompt / turn summary
@@ -198,7 +198,7 @@ let wholeSecondsISOFormatter = ISO8601DateFormatter()
 func parseISO(_ s: String?) -> Date? {
     guard let s else { return nil }
     if let d = isoFormatter.date(from: s) ?? wholeSecondsISOFormatter.date(from: s) { return d }
-    // The cloud API uses microsecond precision, which ISO8601DateFormatter rejects.
+    // ISO8601DateFormatter rejects microsecond precision.
     let trimmed = s.replacingOccurrences(of: #"(\.\d{3})\d+"#, with: "$1", options: .regularExpression)
     return isoFormatter.date(from: trimmed)
 }
