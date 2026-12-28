@@ -69,6 +69,8 @@ private struct TableBlock: View {
             let width = max(least, available) - 1
             SelectablePart(text: Markdown.laidOut(table, width: width), quote: quote, width: width).padding(.trailing, 1)
         }
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor)))
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
     }
 }

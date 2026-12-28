@@ -52,4 +52,11 @@ final class ThreadBadgeTests: XCTestCase {
         XCTAssertEqual(Badges.plain(text), "Can Fix the sync job merge?\nYes.")
         XCTAssertEqual(Threads.withoutLinks("Can [Fix it](thread:a) and [x](https://x.y)?"), "Can Fix it and [x](https://x.y)?")
     }
+
+    func testKnowsWhichThreadsATextNames() {
+        let text = "Can [Fix the sync job](https://app.t3.codes/threads/env/mcp%3Aa) go in before [Other](thread:b)?"
+        XCTAssertTrue(Threads.links(text, to: "mcp:a"))
+        XCTAssertTrue(Threads.links(text, to: "b"))
+        XCTAssertFalse(Threads.links(text, to: "a"))
+    }
 }

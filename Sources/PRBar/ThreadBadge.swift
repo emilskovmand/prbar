@@ -62,6 +62,14 @@ final class Threads: ObservableObject {
         link.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "$1")
     }
 
+    /// Whether `text` has a link to this thread.
+    static func links(_ text: String, to id: String) -> Bool {
+        link.matches(in: text, range: NSRange(text.startIndex..., in: text)).contains { match in
+            guard let range = Range(match.range, in: text), let start = text[range].range(of: "](") else { return false }
+            return URL(string: String(text[start.upperBound..<range.upperBound].prefix { $0 != ")" })).flatMap(threadID) == id
+        }
+    }
+
     static func hasLinks(_ text: String) -> Bool {
         link.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
@@ -112,6 +120,14 @@ enum Badges {
         badge.append(NSAttributedString(string: "\u{2060}", attributes: [.font: font, .badgeJoiner: true]
             .merging(attributes.filter { $0.key == .paragraphStyle }) { a, _ in a }))
         return badge
+    }
+
+    static func has(_ text: NSAttributedString) -> Bool {
+        var found = false
+        text.enumerateAttribute(.threadBadge, in: NSRange(location: 0, length: text.length)) { id, _, stop in
+            if id != nil { (found, stop.pointee) = (true, true) }
+        }
+        return found
     }
 
     /// Text as it's copied: badges as the names of their threads, and lines of a paragraph on lines of their own.

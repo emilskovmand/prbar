@@ -295,16 +295,17 @@ enum Markdown {
         let result = NSMutableAttributedString()
         let widths = columnWidths(table, in: width)
         for (r, row) in table.rows.enumerated() {
+            let hasBadge = row.contains(where: Badges.has)
             for (c, cell) in row.enumerated() {
                 let block = NSTextTableBlock(table: grid, startingRow: r, rowSpan: 1, startingColumn: c, columnSpan: 1)
                 block.setBorderColor(.separatorColor)
                 block.setWidth(1, type: .absoluteValueType, for: .border)
                 block.setWidth(cellPadding, type: .absoluteValueType, for: .padding, edge: .minX)
                 block.setWidth(cellPadding, type: .absoluteValueType, for: .padding, edge: .maxX)
-                block.setWidth(4, type: .absoluteValueType, for: .padding, edge: .minY)
+                // Words beside a badge stand on the same line as its name, which has room above it.
+                block.setWidth(hasBadge && !Badges.has(cell) ? 7 : 4, type: .absoluteValueType, for: .padding, edge: .minY)
                 block.setWidth(4, type: .absoluteValueType, for: .padding, edge: .maxY)
-                // Words beside a badge stand on the same line as its name.
-                block.verticalAlignment = .baselineAlignment
+                block.verticalAlignment = .topAlignment
                 block.setContentWidth(floor(widths[c]) - 2 * cellPadding - 1, type: .absoluteValueType)
                 if r == 0 { block.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06) }
                 let style = NSMutableParagraphStyle()
@@ -354,7 +355,9 @@ enum Markdown {
                 for word in cell.string.components(separatedBy: .whitespacesAndNewlines) {
                     let length = (word as NSString).length
                     if length > 0, start + length <= text.length {
-                        widest = max(widest, ceil(cell.attributedSubstring(from: NSRange(location: start, length: length)).size().width))
+                        let word = cell.attributedSubstring(from: NSRange(location: start, length: length)), width = ceil(word.size().width)
+                        // A badge is shortened before the table gets wider for it.
+                        widest = max(widest, Badges.has(word) ? min(width, 150) : width)
                     }
                     start += length + 1
                 }
