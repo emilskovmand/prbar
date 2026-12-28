@@ -17,6 +17,8 @@ final class CEO: ObservableObject {
         var images: [URL]? = nil
         /// What the CEO wrote on its own, with whether it still needs you.
         var news: CEONews? = nil
+        /// The chat you had open when you sent it.
+        var open: OpenChat? = nil
     }
 
     /// Something the CEO did to an agent.
@@ -50,10 +52,12 @@ final class CEO: ObservableObject {
         var text = ""
         var quotes: [String] = []
         var images: [URL] = []
+        var open: OpenChat? = nil
 
         /// The message as the CEO reads it. The images themselves go along with it.
         var prompt: String {
-            var parts = quotes.map { quote in
+            var parts = open.map { [$0.prompt] } ?? []
+            parts += quotes.map { quote in
                 "[The user quotes this from the chat:]\n" + quote.components(separatedBy: "\n").map { "> \($0)" }.joined(separator: "\n")
             }
             parts += images.map { "[The user added an image. It's saved at \($0.path)]" }
@@ -70,6 +74,11 @@ final class CEO: ObservableObject {
     /// Quoted and added to the message you're writing.
     @Published private(set) var quotes: [String] = []
     @Published private(set) var images: [URL] = []
+    /// The agent whose work fills the Agents window, and the thread you looked at last in T3 Code.
+    @Published var openInPRBar: OpenChat?
+    @Published var openInT3: OpenChat?
+    /// You took this one off the message; it stays off until you open another.
+    @Published private var leftOut: String?
     @Published private(set) var chat: Chat
     /// Messages written while the CEO works; they're its next turn.
     @Published private(set) var queued: [Message] = []
@@ -135,6 +144,14 @@ final class CEO: ObservableObject {
         connection != .connecting && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty)
     }
 
+    /// The chat that goes along with your message.
+    var open: OpenChat? {
+        guard let open = openInPRBar ?? openInT3, open.agent != leftOut else { return nil }
+        return open
+    }
+
+    func leaveOutOpenChat() { leftOut = open?.agent }
+
     func quote(_ text: String) {
         if !quotes.contains(text) { quotes.append(text) }
         typedAt = Date()
@@ -162,7 +179,7 @@ final class CEO: ObservableObject {
     /// Sends the draft, or keeps it for the next turn while the CEO works.
     func send() {
         guard canSend else { return }
-        queued.append(Message(text: draft, quotes: quotes, images: images))
+        queued.append(Message(text: draft, quotes: quotes, images: images, open: open))
         draft = ""
         quotes = []
         images = []
@@ -186,7 +203,7 @@ final class CEO: ObservableObject {
         current = queued
         queued = []
         chat.entries += current.map {
-            Entry(content: .you($0.text), quotes: $0.quotes.isEmpty ? nil : $0.quotes, images: $0.images.isEmpty ? nil : $0.images)
+            Entry(content: .you($0.text), quotes: $0.quotes.isEmpty ? nil : $0.quotes, images: $0.images.isEmpty ? nil : $0.images, open: $0.open)
         }
         let prompt = current.map(\.prompt).joined(separator: "\n\n")
         // What it wrote on its own came from another session, so its chat has to hear about it.

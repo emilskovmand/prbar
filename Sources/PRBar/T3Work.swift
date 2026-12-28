@@ -81,6 +81,20 @@ final class T3Work {
         }.first ?? nil
     }
 
+    /// The thread you looked at last in T3 Code.
+    func lastViewed() throws -> OpenChat? {
+        try Database(database).rows("""
+            SELECT thread.thread_id, thread.title, project.title, json_extract(thread.payload_json, '$.lastVisitedAt') AS visited
+            FROM orchestration_v2_projection_threads thread
+            JOIN projection_projects project ON project.project_id = thread.project_id
+            WHERE thread.deleted_at IS NULL AND thread.archived_at IS NULL AND visited IS NOT NULL
+              AND json_extract(thread.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+            ORDER BY visited DESC LIMIT 1
+            """, []) { row in
+            OpenChat(place: .t3, agent: "t3:\(row.text(0) ?? "")", title: row.text(1) ?? "", project: row.text(2))
+        }.first
+    }
+
     // MARK: Requests
 
     /// Every open request, once for its own thread and once for each thread above a subagent's.

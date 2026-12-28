@@ -61,4 +61,16 @@ final class SystemTests: XCTestCase {
         XCTAssertThrowsError(try Shell.run(script("exec sleep 5", windows: "Start-Sleep 5"), timeout: 0.3))
         XCTAssertLessThan(Date().timeIntervalSince(start), 3)
     }
+
+    func testProjectNameOfAWorktreeIsTheMainCheckouts() throws {
+        let dir = try TemporaryDirectory()
+        let worktree = dir.url.appendingPathComponent("worktrees/fix-1/Sources")
+        try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+        try Data("gitdir: /Users/me/development/shop/.git/worktrees/fix-1\n".utf8)
+            .write(to: dir.url.appendingPathComponent("worktrees/fix-1/.git"))
+        XCTAssertEqual(projectName(of: worktree.path), "shop")
+        let main = dir.url.appendingPathComponent("app")
+        try FileManager.default.createDirectory(at: main.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        XCTAssertEqual(projectName(of: main.path), "app")
+    }
 }

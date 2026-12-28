@@ -6,6 +6,8 @@ import PRBarCore
 final class AgentWork: ObservableObject {
     /// By agent id.
     @Published private(set) var summaries: [String: T3Work.Summary] = [:]
+    /// The thread you looked at last in T3 Code.
+    @Published private(set) var lastViewed: OpenChat?
 
     private let work = T3Work()
     private let queue = DispatchQueue(label: "prbar.work", qos: .userInitiated)
@@ -26,9 +28,11 @@ final class AgentWork: ObservableObject {
         let ids = agents.filter { $0.kind == .t3 && $0.id.hasPrefix("t3:") }.map { String($0.id.dropFirst(3)) }
         queue.async { [weak self, work] in
             let read = try? work.summaries(ids)
+            let viewed = try? work.lastViewed()
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.refreshing = false
+                if let viewed, viewed != self.lastViewed { self.lastViewed = viewed }
                 // T3's database can be busy for a moment; the last answer stays.
                 guard let read else { return }
                 let byAgent = Dictionary(uniqueKeysWithValues: read.map { ("t3:\($0.key)", $0.value) })

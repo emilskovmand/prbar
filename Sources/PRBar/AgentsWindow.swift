@@ -204,12 +204,20 @@ struct AgentsView: View {
                 Divider()
                 board.overlay {
                     if let linked = store.agents.first(where: { $0.id == viewing }) {
-                        WorkViewer(linked: linked, summary: work.summary(of: linked.agent)) { viewing = nil }
+                        WorkViewer(linked: linked, summary: work.summary(of: linked.agent)) { shot in
+                                ceo.openInPRBar = OpenChat(place: .prbar, agent: linked.id, title: linked.agent.name,
+                                                           project: linked.agent.cwd.map { projectName(of: $0) }, source: linked.agent.source,
+                                                           shot: shot?.path, shotAt: shot?.at)
+                            } close: {
+                                viewing = nil
+                            }
+                            .onDisappear { ceo.openInPRBar = nil }
                     }
                 }
             }
         }
         .frame(minWidth: 720, minHeight: 420)
+        .onChange(of: work.lastViewed, initial: true) { _, viewed in ceo.openInT3 = viewed }
     }
 
     /// The chat's share of the window, within what's comfortable to read.
@@ -448,6 +456,7 @@ private struct CEOChat: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let open = ceo.open { OpenChatLabel(open: open) { ceo.leaveOutOpenChat() } }
             ForEach(ceo.quotes, id: \.self) { quote in
                 HStack(alignment: .top, spacing: 6) {
                     QuoteView(text: quote, lines: 3)
@@ -516,6 +525,30 @@ private struct CEOChat: View {
         panel.beginSheetModal(for: window) { answer in
             if answer == .OK { ceo.add(panel.urls.compactMap { try? Data(contentsOf: $0) }) }
         }
+    }
+}
+
+/// The chat that goes along with your message.
+private struct OpenChatLabel: View {
+    let open: OpenChat
+    let remove: () -> Void
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "eye").font(.system(size: 10.5))
+            Text(open.title).lineLimit(1).truncationMode(.tail)
+            Text(open.place == .prbar ? "open here" : "open in T3 Code").foregroundStyle(.tertiary).fixedSize()
+            Button(action: remove) { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .help("Don't tell the CEO which chat you have open")
+                .accessibilityLabel("Don't send the open chat")
+        }
+        .font(.system(size: 11.5))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
+        .frame(height: 22)
+        .background(Capsule().fill(Color.primary.opacity(0.06)))
+        .help("The CEO is told that you have this chat open, so you can write \"this one\"")
     }
 }
 
@@ -612,6 +645,9 @@ private struct YourMessage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
+            if let open = message.open {
+                Label(open.title, systemImage: "eye").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            }
             ForEach(message.quotes, id: \.self) { QuoteView(text: $0, lines: 6).fixedSize(horizontal: false, vertical: true) }
             ForEach(message.images, id: \.self) { Thumbnail(file: $0, height: 130) }
             if !message.text.isEmpty { Text(message.text).textSelection(.enabled) }
@@ -818,7 +854,7 @@ private struct EntryView: View {
     var body: some View {
         switch entry.content {
         case .you(let text):
-            YourMessage(message: CEO.Message(text: text, quotes: entry.quotes ?? [], images: entry.images ?? []))
+            YourMessage(message: CEO.Message(text: text, quotes: entry.quotes ?? [], images: entry.images ?? [], open: entry.open))
         case .reply(let text):
             QuotableText(text: text, quote: quote)
         case .action(let action):

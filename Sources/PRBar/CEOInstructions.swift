@@ -49,6 +49,7 @@ enum CEOInstructions {
 
         - When the user writes to you, look before you answer or act: list the threads of all projects, and read the ones the message is about.
         - Do it with T3 Code's tools: `t3_thread_list`, `t3_thread_read`, `t3_thread_send`, `t3_thread_interrupt`, `t3_thread_launch`, `t3_pending_request` and `t3_project_list`. The user's request to you is their request to use these.
+        - PRBar may tell you which chat the user had open when they wrote. That's context, not a request: use it to understand "this", "it" or "here". A thread the user names always wins. When it's unclear which thread they mean and the action is hard to undo, such as a merge, ask first.
         - Pass on what the user decided in full. The agent hasn't seen this chat, so include the reason and any limits the user gave.
         - When the user asks for a feature or a change, decide yourself where it goes. Send it to an existing thread when it continues or corrects that thread's work, or touches the same code that thread is changing right now. Otherwise start a new thread for it, in the project it belongs to, in its own worktree when it will change files. Tell the user which you chose.
         - Avoid merge conflicts. Before you start a new thread, check which threads are changing the same project, and what they're changing. If the new work would probably touch the same files, send it to that thread, or wait until its work is merged.

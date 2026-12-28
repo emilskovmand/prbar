@@ -260,4 +260,27 @@ final class CEOTests: XCTestCase {
         ceo.receive(both)
         XCTAssertEqual(ceo.chat.entries.count, 1)
     }
+
+    func testTheOpenChatGoesAlongUntilYouTakeItOff() throws {
+        let ceo = CEO(file: nil)
+        ceo.handle(.tools(status: "needs-auth"))  // so nothing is really sent
+        ceo.openInT3 = OpenChat(place: .t3, agent: "t3:a", title: "In T3", project: "shop")
+        ceo.openInPRBar = OpenChat(place: .prbar, agent: "t3:b", title: "In PRBar", project: "shop", shot: "/tmp/x.png")
+        ceo.draft = "Merge this one"
+        ceo.send()
+        ceo.openInPRBar = nil
+        XCTAssertEqual(ceo.queued.first?.open?.title, "In PRBar", "what was open when you sent it")
+        XCTAssertEqual(ceo.queued.first?.prompt, """
+            [From PRBar, not the user: the user had "In PRBar" open in PRBar when they sent this (T3 Code thread b, project shop), showing its screenshot /tmp/x.png.]
+
+            Merge this one
+            """)
+
+        XCTAssertEqual(ceo.open?.title, "In T3")
+        ceo.leaveOutOpenChat()
+        XCTAssertNil(ceo.open)
+        ceo.openInT3 = OpenChat(place: .t3, agent: "t3:c", title: "Another")
+        XCTAssertEqual(ceo.open?.title, "Another", "only that one stays off")
+        XCTAssertTrue(OpenChat(place: .prbar, agent: "x", title: "Local", source: "CLI").prompt.contains("outside T3 Code (CLI), so you can't reach it"))
+    }
 }

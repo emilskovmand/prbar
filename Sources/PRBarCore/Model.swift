@@ -155,6 +155,26 @@ func worktreeName(containing path: String) -> String? {
     return nil
 }
 
+/// The name of the project a folder belongs to: the main checkout's, also for a worktree of it.
+package func projectName(of folder: String) -> String {
+    var dir = URL(fileURLWithPath: folder).standardizedFileURL
+    while dir.path != "/" {
+        let git = dir.appendingPathComponent(".git")
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: git.path, isDirectory: &isDir) {
+            // A worktree's `.git` is a file: "gitdir: /path/to/main/.git/worktrees/name".
+            if !isDir.boolValue, let link = try? String(contentsOf: git, encoding: .utf8), let end = link.range(of: "/.git/worktrees/") {
+                return (link[..<end.lowerBound].replacingOccurrences(of: "gitdir: ", with: "") as NSString).lastPathComponent
+            }
+            return dir.lastPathComponent
+        }
+        let up = dir.deletingLastPathComponent()
+        if up == dir { break }
+        dir = up
+    }
+    return (folder as NSString).lastPathComponent
+}
+
 /// The root of the git checkout (main or worktree) that `path` is in, whether or not the file still exists.
 func gitCheckoutRoot(containing path: String) -> String? {
     foldersUp(from: URL(fileURLWithPath: path).standardizedFileURL.deletingLastPathComponent())

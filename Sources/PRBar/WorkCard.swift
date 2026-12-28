@@ -122,6 +122,8 @@ private struct AgentRequest: View {
 struct WorkViewer: View {
     let linked: Store.LinkedAgent
     let summary: T3Work.Summary
+    /// Called with the screenshot in front of you, when it opens and whenever that changes.
+    let showing: (T3Work.Shot?) -> Void
     let close: () -> Void
     /// The screenshot picked from the strip; the newest until then, also when a newer one comes in.
     @State private var picked: String?
@@ -166,6 +168,7 @@ struct WorkViewer: View {
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: shot, initial: true) { _, shot in showing(shot) }
         .background(ArrowKeys { picked = Self.move(from: picked, by: $0, in: summary.shots) })
     }
 
