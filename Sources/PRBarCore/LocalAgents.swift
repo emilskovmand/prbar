@@ -7,7 +7,11 @@ import Foundation
 /// Reads running Claude Code sessions from ~/.claude/sessions/<pid>.json and
 /// follows each session's transcript incrementally for PR links and context.
 final class LocalAgents {
-    private let claudeDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".claude")
+    private let claudeDir: URL
+
+    init(claudeDir: URL = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".claude")) {
+        self.claudeDir = claudeDir
+    }
 
     /// What we have learned from a transcript so far; only appended bytes are read on later polls.
     private struct TranscriptState {

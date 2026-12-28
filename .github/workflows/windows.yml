@@ -15,7 +15,7 @@ jobs:
     env:
       SWIFT_VERSION: 6.3.3
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Swift
         shell: pwsh

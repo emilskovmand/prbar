@@ -165,14 +165,13 @@ func gitCheckoutRoot(containing path: String) -> String? {
 /// `url` and the folders it is in, nearest first, without the root ("/", or "C:/" on Windows).
 func foldersUp(from url: URL) -> [URL] {
     var folders: [URL] = []
-    var dir = url.standardizedFileURL
-    while true {
-        // Going up from the root doesn't give a shorter path, however the system writes its root.
-        let parent = dir.deletingLastPathComponent().standardizedFileURL
-        guard parent.path.count < dir.path.count else { return folders }
-        folders.append(dir)
-        dir = parent
+    // By hand, because asking a URL for the folder above "C:/Users" doesn't give the drive.
+    var path = Substring(url.standardizedFileURL.path)
+    while let slash = path.lastIndex(of: "/"), path.index(after: slash) < path.endIndex {
+        folders.append(URL(fileURLWithPath: String(path), isDirectory: true))
+        path = path[..<slash]
     }
+    return folders
 }
 
 /// The last part of a path as the agents write it, which on Windows can have either slash.

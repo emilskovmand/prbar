@@ -257,7 +257,7 @@ final class AntigravityAgents {
         firstFolder(in: c.workspaceURIs) ?? projectFolder(c.projectID)
     }
 
-    private func firstFolder(in text: String) -> String? {
+    func firstFolder(in text: String) -> String? {
         guard let r = text.range(of: #"file://[^"\s,\]]+"#, options: .regularExpression),
               let url = URL(string: String(text[r])), url.isFileURL, !url.path.isEmpty else { return nil }
         #if os(Windows)
