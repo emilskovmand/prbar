@@ -32,7 +32,7 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
         return window
     }()
 
-    init(store: Store, ceo: CEO = CEO()) {
+    init(store: Store, ceo: CEO) {
         self.store = store
         self.ceo = ceo
         super.init()
@@ -78,6 +78,8 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
     private func setVisible(_ visible: Bool) {
         guard visible != AgentsWindowVisibility.shared.visible else { return }
         AgentsWindowVisibility.shared.visible = visible
+        // New messages stay marked while you look at them.
+        if !visible { ceo.markRead() }
         timer?.invalidate()
         timer = nil
         guard visible else { return }
@@ -233,6 +235,8 @@ private struct BoardHeader: View {
 private struct CEOChat: View {
     @ObservedObject var ceo: CEO
     @FocusState private var writing: Bool
+    @AppStorage(CEO.writesKey) private var writesOnItsOwn = true
+    @State private var editingInstructions = false
 
     private var isNew: Bool { ceo.chat.entries.isEmpty && ceo.queued.isEmpty }
 
@@ -244,6 +248,9 @@ private struct CEOChat: View {
             connection
             if let error = ceo.error { notice(error) }
             composer
+        }
+        .overlay {
+            if editingInstructions { InstructionsEditor(ceo: ceo) { editingInstructions = false } }
         }
         .environment(\.openURL, OpenURLAction { url in
             NSWorkspace.shared.open(T3Agents.desktopURL(for: url))
@@ -260,10 +267,9 @@ private struct CEOChat: View {
             Menu {
                 Button("New Chat") { ceo.startOver() }.disabled(isNew || ceo.working)
                 Button("Change the CEO's Access…") { ceo.connect() }.disabled(ceo.working || ceo.connection == .connecting)
-                Button("Show the CEO's Instructions") {
-                    try? CEO.writeInstructions(to: ceoFolder)
-                    NSWorkspace.shared.activateFileViewerSelecting([ceoFolder.appendingPathComponent(CEO.instructionsName)])
-                }
+                Divider()
+                Button("Instructions…") { editingInstructions = true }
+                Toggle("Let the CEO Write to Me First", isOn: $writesOnItsOwn)
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
@@ -291,7 +297,13 @@ private struct CEOChat: View {
     private var log: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(ceo.chat.entries) { EntryView(content: $0.content) }
+                ForEach(ceo.chat.entries) { entry in
+                    if entry.unprompted == true, case .reply(let text) = entry.content {
+                        CEOMessage(text: text, at: entry.at, isNew: ceo.isUnread(entry))
+                    } else {
+                        EntryView(content: entry.content)
+                    }
+                }
                 ForEach(Array(ceo.queued.enumerated()), id: \.offset) { EntryView(content: .you($0.element)).opacity(0.6) }
                 if ceo.thinking { ThinkingRow() }
             }
@@ -389,6 +401,110 @@ private struct ConnectionBox<Buttons: View>: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.1)))
         .padding(.horizontal, 12)
+    }
+}
+
+/// Something the CEO wrote to you on its own. It stands out from its answers, so you see who began.
+private struct CEOMessage: View {
+    let text: String
+    let at: Date?
+    let isNew: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "bubble.left.fill").font(.system(size: 11)).foregroundStyle(CEO.color)
+                Text("The CEO wrote to you").font(.system(size: 12, weight: .semibold)).foregroundStyle(CEO.color)
+                if let at { Text("\(relativeTime(at)) ago").font(.system(size: 11)).foregroundStyle(.secondary) }
+                Spacer(minLength: 0)
+                if isNew {
+                    Text("New")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(CEO.color))
+                }
+            }
+            Text(markdown(text))
+                .textSelection(.enabled)
+                .font(.system(size: 13))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 11).fill(CEO.color.opacity(0.1)))
+        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(CEO.color.opacity(isNew ? 0.7 : 0.25)))
+    }
+}
+
+/// Your own instructions for the CEO, with PRBar's to read underneath.
+private struct InstructionsEditor: View {
+    @ObservedObject var ceo: CEO
+    let close: () -> Void
+    @State private var text: String
+    @State private var showsStandard = false
+    @FocusState private var writing: Bool
+
+    init(ceo: CEO, close: @escaping () -> Void) {
+        self.ceo = ceo
+        self.close = close
+        _text = State(initialValue: ceo.instructions)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Your instructions").font(.system(size: 14, weight: .semibold))
+            Text("Tell the CEO how to work for you. This goes on top of PRBar's own instructions and wins where they differ. It counts from your next message.")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TextEditor(text: $text)
+                .font(.system(size: 13))
+                .scrollContentBackground(.hidden)
+                .focused($writing)
+                .padding(6)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.05)))
+                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.12)))
+                .overlay(alignment: .topLeading) {
+                    if text.isEmpty {
+                        Text("For example: Answer in Danish. Only write to me about budget-app.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(minHeight: 110)
+            DisclosureGroup("PRBar's own instructions", isExpanded: $showsStandard) {
+                ScrollView {
+                    Text(markdown(CEOInstructions.standard))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 6)
+                }
+                .frame(maxHeight: 320)
+            }
+            .font(.system(size: 12))
+            HStack {
+                Spacer()
+                Button("Cancel", action: close).keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    ceo.saveInstructions(text)
+                    close()
+                }
+                .keyboardShortcut(.return, modifiers: .command)
+                .buttonStyle(.borderedProminent)
+                .disabled(text == ceo.instructions)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .onAppear { writing = true }
     }
 }
 

@@ -7,6 +7,8 @@ final class PanelNavigator: ObservableObject {
     /// The selected row's id, as `Item.id` makes it; nil until an arrow key is pressed.
     @Published var selection: String?
     var openAgents: () -> Void = {}
+    /// What the CEO wrote on its own that you haven't seen: the latest message, and how many there are.
+    @Published var fromCEO: (text: String, count: Int)?
 
     /// A row the keyboard can reach, and what Return does with it.
     struct Item {

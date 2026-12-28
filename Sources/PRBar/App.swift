@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -6,7 +7,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let updater = Updater()
     let focus = FocusTracker()
     let navigator = PanelNavigator()
-    private lazy var agentsWindow = AgentsWindow(store: store)
+    private lazy var ceo = CEO()
+    private var ceoChanges: AnyCancellable?
+    private lazy var agentsWindow = AgentsWindow(store: store, ceo: ceo)
     private lazy var notifier = Notifier(store: store)
     private lazy var statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private lazy var panel = FloatingPanel(rootView: PanelView(store: store, updater: updater, focus: focus, navigator: navigator))
@@ -22,8 +25,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         store.onChange = { [weak self] in
-            self?.renderTitle()
-            self?.notifier.update()
+            guard let self else { return }
+            self.renderTitle()
+            self.notifier.update()
+            self.ceo.agentsChanged(self.store.agents)
         }
         notifier.start()
         store.start()
@@ -39,6 +44,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         focus.start()
         renderTitle()
+        // Published before the value changes, so look a moment later.
+        ceoChanges = ceo.objectWillChange.merge(with: AgentsWindowVisibility.shared.objectWillChange)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.showUnread() }
+        ceo.startWatching()
+        showUnread()
 
         DispatchQueue.global(qos: .utility).async { Launcher.install() }
         // Opening the launcher while PRBar runs sends this (see `--show-panel`).
@@ -64,11 +75,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The counts the menu bar shows, so it's only redrawn when one of them changes.
     private var shownCounts: Store.Counts?
+    private var shownUnread = 0
+    /// What the CEO wrote on its own that you haven't seen.
+    private var unread = 0
+
+    private func showUnread() {
+        unread = AgentsWindowVisibility.shared.visible ? 0 : ceo.unreadCount
+        let latest = unread == 0 ? nil : ceo.latestUnread
+        if navigator.fromCEO?.text != latest || (navigator.fromCEO?.count ?? 0) != unread {
+            navigator.fromCEO = latest.map { ($0, unread) }
+        }
+        renderTitle()
+    }
 
     private func renderTitle() {
-        guard store.counts != shownCounts else { return }
+        guard store.counts != shownCounts || unread != shownUnread else { return }
         shownCounts = store.counts
-        let (title, tip) = Self.title(for: store.counts)
+        shownUnread = unread
+        let (title, tip) = Self.title(for: store.counts, unread: unread)
         statusItem.button?.attributedTitle = title
         // The green and grey PR icons already say what this is; keep the plain icon only when there's nothing to count.
         statusItem.button?.image = title.length > 0 ? nil : Self.baseIcon
@@ -82,7 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }()
 
     /// PR counts use the same icons as the PR rows in the panel; agents only show up here when one needs you.
-    static func title(for c: Store.Counts) -> (NSAttributedString, String) {
+    static func title(for c: Store.Counts, unread: Int = 0) -> (NSAttributedString, String) {
         let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .medium)
         let title = NSMutableAttributedString()
         var tips: [String] = []
@@ -105,6 +129,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             title.append(NSAttributedString(string: " \(count)", attributes: [.font: font]))
             tips.append(tip ?? "\(count) \(count == 1 ? one : many)")
         }
+        if unread > 0 {
+            // White on a colored capsule, so it's the one thing in the menu bar that looks like a new message.
+            let badge = NSTextAttachment()
+            badge.image = unreadBadge(unread)
+            badge.bounds = NSRect(x: 0, y: -4, width: badge.image?.size.width ?? 0, height: badge.image?.size.height ?? 0)
+            title.append(NSAttributedString(string: " "))
+            title.append(NSAttributedString(attachment: badge))
+            tips.append("The CEO wrote to you\(unread == 1 ? "" : " \(unread) times")")
+        }
         add(.needsYou, c.needsYou, "agent needs you", "agents need you",
             tip: "Your turn: \(c.needsYou) agent\(c.needsYou == 1 ? " needs" : "s need") you")
         let running = c.agentsRunning + c.subagentsRunning
@@ -117,6 +150,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(.failing, c.failing, "PR failing CI or with conflicts", "PRs failing CI or with conflicts")
         return (title, tips.isEmpty ? "PRBar" : tips.joined(separator: "\n"))
     }
+}
+
+/// "💬 2" on a colored capsule: how many messages the CEO wrote on its own that you haven't seen.
+func unreadBadge(_ count: Int) -> NSImage {
+    let text = NSAttributedString(string: "\(count)", attributes: [
+        .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold), .foregroundColor: NSColor.white,
+    ])
+    let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold).applying(.init(paletteColors: [.white]))
+    let bubble = NSImage(systemSymbolName: "bubble.left.fill", accessibilityDescription: nil)?.withSymbolConfiguration(config) ?? NSImage()
+    let size = NSSize(width: bubble.size.width + text.size().width + 17, height: 18)
+    let image = NSImage(size: size, flipped: false) { rect in
+        CEO.nsColor.setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9).fill()
+        bubble.draw(in: NSRect(x: 7, y: (rect.height - bubble.size.height) / 2, width: bubble.size.width, height: bubble.size.height))
+        text.draw(at: NSPoint(x: 10 + bubble.size.width, y: (rect.height - text.size().height) / 2))
+        return true
+    }
+    image.accessibilityDescription = "The CEO wrote to you, \(count) new"
+    return image
 }
 
 /// A small robot head for the menu bar's running-agents count, drawn to match the adjacent symbols.

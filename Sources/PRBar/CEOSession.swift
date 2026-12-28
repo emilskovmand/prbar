@@ -1,6 +1,6 @@
 import Foundation
 
-/// Runs the CEO as a Claude Code session of PRBar's own, one process per turn, so it isn't a thread in
+/// Runs the CEO as Claude Code sessions of PRBar's own, one process per turn, so it isn't a thread in
 /// T3 Code. It has no tools but T3's thread tools, which it reaches the way any outside app does: after
 /// you approve it once in T3 Code.
 final class CEOSession {
@@ -17,7 +17,20 @@ final class CEOSession {
         case finished
     }
 
+    enum Kind {
+        /// A turn of the chat with you.
+        case chat(session: String, resuming: Bool)
+        /// A look at agents that stopped, to decide whether to write to you. It's a session of its own, so it
+        /// doesn't fill up the chat, and it can only read.
+        case look
+    }
+
     static let model = "claude-opus-5-6"
+    private static let readingTools = ["t3_thread_list", "t3_thread_read", "t3_project_list"]
+    private static let actingTools = [
+        "t3_thread_send", "t3_thread_launch", "t3_thread_interrupt", "t3_pending_request", "t3_thread_configure",
+        "t3_thread_organize", "t3_thread_update", "create_threads", "delegate_task", "task_cancel", "schedule_task",
+    ]
 
     struct ToolInput: Decodable, Equatable {
         var threadId: String?
@@ -28,14 +41,21 @@ final class CEOSession {
     private let process = Process()
 
     /// Starts a turn. `onEvent` and `onEnd` are called on the main thread; `onEnd` gets what went wrong, if anything.
-    init(message: String, session: String, resuming: Bool, onEvent: @escaping (Event) -> Void, onEnd: @escaping (String?) -> Void) throws {
+    init(_ kind: Kind, message: String, instructions: String, onEvent: @escaping (Event) -> Void, onEnd: @escaping (String?) -> Void) throws {
         let config = ["mcpServers": [T3Connection.server: ["type": "http", "url": T3Connection.url]]]
-        let args = [
+        var args = [
             "claude", "-p", "--output-format", "stream-json", "--verbose", "--model", Self.model,
-            "--tools", "", "--allowedTools", "mcp__\(T3Connection.server)",
+            "--append-system-prompt", instructions, "--system-prompt-snapshot", "off", "--tools", "",
             "--strict-mcp-config", "--mcp-config", String(decoding: try JSONEncoder().encode(config), as: UTF8.self),
-            resuming ? "--resume" : "--session-id", session,
         ]
+        switch kind {
+        case .chat(let session, let resuming):
+            args += ["--allowedTools", "mcp__\(T3Connection.server)", resuming ? "--resume" : "--session-id", session]
+        case .look:
+            args += ["--allowedTools"] + Self.readingTools.map { "mcp__\(T3Connection.server)__\($0)" }
+            args += ["--disallowedTools"] + Self.actingTools.map { "mcp__\(T3Connection.server)__\($0)" }
+            args += ["--no-session-persistence"]
+        }
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = args
         process.currentDirectoryURL = ceoFolder

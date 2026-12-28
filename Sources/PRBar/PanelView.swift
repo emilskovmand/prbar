@@ -24,6 +24,9 @@ struct PanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            if let message = navigator.fromCEO {
+                CEONotice(text: message.text, count: message.count, open: navigator.openAgents)
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
@@ -320,6 +323,37 @@ private struct TabSwitch: View {
         case .mine: return "Command 1"
         case .review: return "Command 2"
         }
+    }
+}
+
+/// The CEO wrote to you on its own; a click opens its chat.
+private struct CEONotice: View {
+    let text: String
+    let count: Int
+    let open: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: open) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "bubble.left.fill").font(.system(size: 13)).foregroundStyle(CEO.color).frame(width: 16).padding(.top, 1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(count == 1 ? "The CEO wrote to you" : "The CEO wrote to you \(count) times")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(CEO.color)
+                    Text(markdown(text)).font(.system(size: 12)).lineLimit(2).multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 9).fill(CEO.color.opacity(hovered ? 0.2 : 0.12)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
+        .help("Open the chat with the CEO")
     }
 }
 

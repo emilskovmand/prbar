@@ -78,15 +78,73 @@ final class CEOTests: XCTestCase {
         XCTAssertEqual(CEO(file: file).chat, chat)
     }
 
-    func testEditedInstructionsAreKept() throws {
+    /// A chat saved before the CEO could write on its own still opens.
+    func testOldChatsStillOpen() throws {
         let dir = try TemporaryDirectory()
-        let folder = dir.url.appendingPathComponent("CEO")
-        try CEO.writeInstructions(to: folder)
-        let file = folder.appendingPathComponent(CEO.instructionsName)
-        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), CEO.instructions)
+        let file = dir.url.appendingPathComponent("chat.json")
+        try Data(#"{"session":"s","begun":true,"entries":[{"id":"1","content":{"you":{"_0":"Hi"}}}],"started":["t3:a"]}"#.utf8).write(to: file)
+        let ceo = CEO(file: file)
+        XCTAssertEqual(ceo.chat.session, "s")
+        XCTAssertEqual(ceo.chat.entries.map(\.content), [.you("Hi")])
+        XCTAssertEqual(ceo.unreadCount, 0)
+    }
 
-        try Data("Mine".utf8).write(to: file)
-        try CEO.writeInstructions(to: folder)
-        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "Mine")
+    func testAMessageOnItsOwnIsUnreadUntilYouHaveSeenIt() throws {
+        let dir = try TemporaryDirectory()
+        let file = dir.url.appendingPathComponent("chat.json")
+        let ceo = CEO(file: file)
+        ceo.receive("Approve the push in **Sync**.")
+        XCTAssertEqual(ceo.unreadCount, 1)
+        XCTAssertEqual(ceo.latestUnread, "Approve the push in **Sync**.")
+        XCTAssertEqual(ceo.chat.entries.last?.unprompted, true)
+        XCTAssertEqual(ceo.chat.told, ["Approve the push in **Sync**."], "its chat hears about it with your next message")
+
+        let reopened = CEO(file: file)
+        XCTAssertEqual(reopened.unreadCount, 1, "kept when PRBar restarts")
+        reopened.markRead()
+        XCTAssertEqual(reopened.unreadCount, 0)
+        XCTAssertEqual(CEO(file: file).unreadCount, 0)
+    }
+
+    func testReadsWhetherThereIsSomethingToTellYou() {
+        XCTAssertNil(CEO.messageToYou("NOTHING"))
+        XCTAssertNil(CEO.messageToYou("Both just finished.\n\n**NOTHING.**\n"))
+        XCTAssertNil(CEO.messageToYou("  "))
+        XCTAssertEqual(CEO.messageToYou("Approve the push.\n"), "Approve the push.")
+        XCTAssertEqual(CEO.messageToYou("There is NOTHING left to review but the PR."), "There is NOTHING left to review but the PR.")
+    }
+
+    func testTheQuestionSaysWhatStopped() {
+        let agents = ["t3:a", "t3:b"].map { id in
+            let base = makeAgent(id, kind: .t3, state: .idle)
+            return (id, Store.LinkedAgent(agent: base, pr: id == "t3:a" ? makePR(7) : nil))
+        }
+        let summary = T3Work.Summary(latest: "Two ways to do it.", questions: [.init(text: "Which lock?", options: ["Row", "Table"])])
+        let text = CEO.question(about: ["t3:a": .needsYou, "t3:b": .finished], Dictionary(uniqueKeysWithValues: agents), ["a": summary],
+                                chat: [.init(content: .you("Leave Sync alone"))])
+        for part in ["(thread a), PR #7", "Asks the user: Which lock?", "Options: Row | Table", "Its last message: Two ways", "(thread b)", "Finished its turn.", "User: Leave Sync alone"] {
+            XCTAssertTrue(text.contains(part), part)
+        }
+    }
+
+    func testYourInstructionsGoOnTopAndAreKept() throws {
+        XCTAssertEqual(CEOInstructions.full(yours: " \n"), CEOInstructions.standard)
+        XCTAssertTrue(CEOInstructions.full(yours: "Answer in Danish.").hasPrefix(CEOInstructions.standard))
+        XCTAssertTrue(CEOInstructions.full(yours: "Answer in Danish.").hasSuffix("Answer in Danish."))
+
+        let dir = try TemporaryDirectory()
+        let file = dir.url.appendingPathComponent("chat.json")
+        CEO(file: file).saveInstructions("Answer in Danish.")
+        XCTAssertEqual(CEO(file: file).instructions, "Answer in Danish.")
+        CEO(file: file).saveInstructions("")
+        XCTAssertEqual(CEO(file: file).instructions, "")
+    }
+
+    func testAnEditedOldInstructionsFileStays() throws {
+        let dir = try TemporaryDirectory()
+        let old = dir.url.appendingPathComponent("CLAUDE.md")
+        try Data("Mine".utf8).write(to: old)
+        CEOInstructions.removeOldFile(in: dir.url)
+        XCTAssertEqual(try String(contentsOf: old, encoding: .utf8), "Mine")
     }
 }

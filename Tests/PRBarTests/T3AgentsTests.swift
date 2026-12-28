@@ -18,18 +18,21 @@ final class T3AgentsTests: XCTestCase {
         try execute("""
             CREATE TABLE projection_projects (project_id TEXT, workspace_root TEXT, deleted_at TEXT, archived_at TEXT);
             CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, project_id TEXT, title TEXT, updated_at TEXT,
-                payload_json TEXT, deleted_at TEXT, archived_at TEXT);
-            CREATE TABLE orchestration_v2_projection_runtime_requests (thread_id TEXT, status TEXT);
-            CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, status TEXT, ordinal INTEGER);
-            CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, provider TEXT, owner_node_id TEXT, payload_json TEXT);
+                payload_json TEXT, deleted_at TEXT, archived_at TEXT, active_provider_thread_id TEXT, interaction_mode TEXT);
+            CREATE TABLE orchestration_v2_projection_runtime_requests (thread_id TEXT, status TEXT, kind TEXT);
+            CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, status TEXT, ordinal INTEGER, run_id TEXT);
+            CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, provider TEXT, owner_node_id TEXT, payload_json TEXT,
+                provider_thread_id TEXT);
+            CREATE TABLE orchestration_v2_projection_turn_items (thread_id TEXT, run_id TEXT, type TEXT, status TEXT, payload_json TEXT);
+            CREATE TABLE orchestration_v2_projection_plans (thread_id TEXT, kind TEXT, status TEXT);
             INSERT INTO projection_projects VALUES ('p1', '/tmp/app', NULL, NULL);
             INSERT INTO orchestration_v2_projection_threads VALUES
-                ('parent-uuid', 'p1', 'Fix the sync job', '\(now)', '{"branch": "bli-1234-sync"}', NULL, NULL),
+                ('parent-uuid', 'p1', 'Fix the sync job', '\(now)', '{"branch": "bli-1234-sync"}', NULL, NULL, 'pt1', 'default'),
                 ('\(delegatedThread)', 'p1', 'Delegated review', '\(now)',
-                 '{"lineage": {"relationshipToParent": "subagent", "parentThreadId": "parent-uuid"}}', NULL, NULL),
-                ('gone', 'p1', 'Deleted chat', '\(now)', '{}', '\(now)', NULL);
-            INSERT INTO orchestration_v2_projection_runs VALUES ('parent-uuid', 'running', 1);
-            INSERT INTO orchestration_v2_projection_provider_threads VALUES
+                 '{"lineage": {"relationshipToParent": "subagent", "parentThreadId": "parent-uuid"}}', NULL, NULL, NULL, 'default'),
+                ('gone', 'p1', 'Deleted chat', '\(now)', '{}', '\(now)', NULL, NULL, 'default');
+            INSERT INTO orchestration_v2_projection_runs VALUES ('parent-uuid', 'running', 1, 'r1');
+            INSERT INTO orchestration_v2_projection_provider_threads (thread_id, provider, owner_node_id, payload_json) VALUES
                 ('parent-uuid', 'claudeAgent', NULL, '{"nativeThreadRef": {"nativeId": "session-parent", "strength": "strong"}}'),
                 ('\(delegatedThread)', 'claudeAgent', NULL, '{"nativeThreadRef": {"nativeId": "session-child", "strength": "strong"}}'),
                 ('parent-uuid', 'codex', NULL, '{"nativeThreadRef": {"nativeId": "weak-guess", "strength": "weak"}}'),
@@ -85,6 +88,59 @@ final class T3AgentsTests: XCTestCase {
         XCTAssertEqual(T3Agents.hostedURL(for: url)?.absoluteString,
                        "https://app.t3.codes/threads/\(environment)/thread%3Adelegated-task%3Acommand%253Amcp%253Aparent%253Adelegate-task%253Achild")
         XCTAssertNil(T3Agents.hostedURL(for: URL(string: "codex://threads/x")!))
+    }
+
+    private func state(after sql: String = "") throws -> AgentState? {
+        if !sql.isEmpty { try execute(sql) }
+        return T3Agents(stateDirectory: dir).poll().chats.first?.agent.state
+    }
+
+    /// T3 keeps a thread on its Working shelf while the agent waits for its own background job.
+    func testAThreadWaitingForItsBackgroundJobIsNotDone() throws {
+        try execute("UPDATE orchestration_v2_projection_runs SET status = 'completed'")
+        XCTAssertEqual(try state(), .idle)
+        func tasks(_ json: String) -> String {
+            """
+            DELETE FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id = 'pt1';
+            INSERT INTO orchestration_v2_projection_provider_threads VALUES
+                ('parent-uuid', 'claudeAgent', NULL, '{"pendingBackgroundTasks": \(json)}', 'pt1');
+            """
+        }
+        XCTAssertEqual(try state(after: tasks(#"[{"taskId": "1", "kind": "command"}]"#)), .idle, "a dev server just runs along")
+        XCTAssertEqual(try state(after: tasks(#"[{"taskId": "1", "kind": "command", "awaited": true}]"#)), .watching)
+        XCTAssertEqual(try state(after: tasks(#"[{"taskId": "1", "kind": "subagent"}]"#)), .watching)
+        XCTAssertEqual(try state(after: "UPDATE orchestration_v2_projection_runs SET status = 'failed'"), .idle)
+    }
+
+    func testBackgroundItemsAndWatchedPullRequestsHoldAThread() throws {
+        try execute("""
+            UPDATE orchestration_v2_projection_runs SET status = 'completed';
+            INSERT INTO orchestration_v2_projection_turn_items VALUES ('parent-uuid', 'r1', 'dynamic_tool', 'running', '{"input": {"persistent": true}}');
+            """)
+        XCTAssertEqual(try state(), .idle, "persistent tools don't count")
+        XCTAssertEqual(try state(after: "INSERT INTO orchestration_v2_projection_turn_items VALUES ('parent-uuid', 'r1', 'subagent', 'running', '{}')"), .watching)
+        try execute("DELETE FROM orchestration_v2_projection_turn_items")
+        func watch(_ checksPending: Bool) -> String {
+            """
+            UPDATE orchestration_v2_projection_threads SET payload_json = '{"pullRequests": [{"repository": "a/b", "number": 1,
+                "url": "https://github.com/a/b/pull/1", "watch": {"checksPending": \(checksPending)}}]}' WHERE thread_id = 'parent-uuid'
+            """
+        }
+        XCTAssertEqual(try state(after: watch(true)), .watching)
+        XCTAssertEqual(try state(after: watch(false)), .idle)
+    }
+
+    func testWaitingForOtherThreadsIsWatching() throws {
+        try execute("INSERT INTO orchestration_v2_projection_turn_items VALUES ('parent-uuid', 'r1', 'dynamic_tool', 'running', '{\"toolName\": \"mcp__t3-code__t3_thread_wait\"}')")
+        XCTAssertEqual(try state(), .watching)
+        XCTAssertEqual(try state(after: "INSERT INTO orchestration_v2_projection_turn_items VALUES ('parent-uuid', 'r1', 'command_execution', 'running', '{}')"), .working)
+    }
+
+    func testRequestsNeedYouAlsoFromASubagent() throws {
+        XCTAssertEqual(try state(after: "INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('parent-uuid', 'pending', 'auth_refresh')"), .working)
+        let child = "INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('\(delegatedThread)', 'pending', 'command')"
+        XCTAssertEqual(try state(after: child), .needsYou)
+        XCTAssertEqual(try state(after: "UPDATE orchestration_v2_projection_runtime_requests SET status = 'resolved'"), .working)
     }
 
     func testMissingStateIsEmpty() {
