@@ -370,7 +370,9 @@ final class Store: ObservableObject {
     private func visibleAgents() -> [Agent] {
         let listedT3 = t3Chats.filter(\.listed)
         let nativeIDs = Set(listedT3.flatMap(\.nativeSessionIDs))
-        let standalone = (localAgents + codexAgents + antigravityAgents).filter { !nativeIDs.contains($0.id) }
+        let standalone = (localAgents + codexAgents + antigravityAgents)
+            // The CEO has its own chat in the Agents window.
+            .filter { !nativeIDs.contains($0.id) && $0.cwd != ceoFolder.path }
         return standalone.map(openedWhereItRuns) + listedT3.map(\.agent)
     }
 

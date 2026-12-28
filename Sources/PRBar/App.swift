@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let updater = Updater()
     let focus = FocusTracker()
     let navigator = PanelNavigator()
+    private lazy var agentsWindow = AgentsWindow(store: store)
     private lazy var notifier = Notifier(store: store)
     private lazy var statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private lazy var panel = FloatingPanel(rootView: PanelView(store: store, updater: updater, focus: focus, navigator: navigator))
@@ -28,6 +29,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.start()
         updater.start()
         focus.panelVisible = { [weak self] in self?.panel.isVisible ?? false }
+        navigator.openAgents = { [weak self] in
+            self?.panel.hide()
+            self?.agentsWindow.show()
+        }
         panel.onKeyDown = { [weak self] event in
             guard let self else { return false }
             return self.navigator.handle(event, store: self.store) { self.panel.hide() }

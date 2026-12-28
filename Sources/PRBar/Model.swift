@@ -87,7 +87,7 @@ struct Agent: Equatable {
     var hostApp: URL? = nil         // the app the session runs in (iTerm, Terminal, Cursor, Claude…)
     var searchTitle: String? = nil  // Antigravity: the title its conversation search finds the chat by
     var hasCodeChanges = false      // files it edited are uncommitted, or its worktree has unpushed commits
-    /// Subagents worth drawing: the running ones, the ones that just finished, and their parents.
+    /// Subagents worth showing: the running ones, the ones that just finished, and their parents.
     var subagents: [Subagent] = []
     var finishedSubagents = 0       // every subagent of the session that isn't running any more
 
@@ -115,15 +115,11 @@ struct Subagent: Identifiable, Equatable {
     let lastActivity: Date?
     /// Running, but waiting for a shell command it started to finish.
     var watching = false
-
-    var activity: Activity { !running ? .none : watching ? .watching : .working }
-
-    /// How busy a link in the diagram is; the busiest subagent along it decides.
-    enum Activity: Int, Comparable {
-        case none, watching, working
-        static func < (a: Activity, b: Activity) -> Bool { a.rawValue < b.rawValue }
-    }
 }
+
+/// The folder the CEO's Claude Code session runs in, which is how its session is told from your agents.
+let ceoFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    .appendingPathComponent("PRBar/CEO")
 
 /// Pulls a Linear-style ticket id ("bli-1637") out of a branch, path or title, skipping words that
 /// only look like one ("utf-8", "sha-256", "iso-8601").

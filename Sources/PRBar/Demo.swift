@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 /// Made-up PRs, agents and review requests for `PRBar --demo-screenshots`, which renders the README images.
 enum Demo {
@@ -48,7 +48,7 @@ enum Demo {
     }
 
     private static let syncAgent: Agent = {
-        var a = agent(.local, "CLI", "Fix flaky inventory sync", .working, ago: 12, pr: 418, worktree: "inventory-sync", edited: true)
+        var a = agent(.t3, "T3 Code", "Fix flaky inventory sync", .working, ago: 12, pr: 418, worktree: "inventory-sync", edited: true)
         a.subagents = [
             sub("a1", "Find where the sync job retries", type: "Explore", running: false, started: 600, last: 420),
             sub("a2", "Write a regression test for the race", running: true, started: 240),
@@ -72,10 +72,55 @@ enum Demo {
     static let localAgents = [
         syncAgent,
         giftCardAgent,
-        agent(.local, "Desktop", "Apple Pay checkout", .needsYou, ago: 180, pr: 412),
+        agent(.t3, "T3 Code", "Apple Pay checkout", .needsYou, ago: 180, pr: 412),
+        Agent(id: "t3:review", kind: .t3, source: "T3 Code", name: "Review the sync fix", state: .working, detail: nil,
+              lastActivity: Date(timeIntervalSinceNow: -60), prRepo: repo, prNumber: 418, branches: [], ticket: nil,
+              openURL: nil, resumeCommand: nil),
+        agent(.t3, "T3 Code", "Export orders as CSV", .idle, ago: 90, pr: nil),
         agent(.local, "CLI", "Explain the order state machine", .idle, ago: 5 * 3600, pr: nil),
     ]
     static let codexAgents = [agent(.codex, "Codex", "Edge caching for product images", .idle, ago: 2 * 3600, pr: 405)]
+
+    static let ceoChat: CEO.Chat = {
+        let contents: [CEO.Entry.Content] = [
+            .you("Get the sync fix merge-ready first. Pause the CSV export until it's in."),
+            .action(CEO.Action(kind: .sent, target: "Fix flaky inventory sync")),
+            .action(CEO.Action(kind: .stopped, target: "Export orders as CSV")),
+            .action(CEO.Action(kind: .started, target: "Review the sync fix")),
+            .reply("""
+                Done. **Fix flaky inventory sync** now has the merge conflict and the failing check as its next task, \
+                and a new thread reviews the fix.
+
+                Apple Pay is waiting on you: should the button go above or below the card form?
+                """),
+        ]
+        return CEO.Chat(entries: contents.map { CEO.Entry(content: $0) }, started: ["t3:review"])
+    }()
+
+    /// What the agents are working on, with drawn screenshots saved in `folder`.
+    @MainActor static func work(in folder: URL) throws -> [String: T3Work.Summary] {
+        func shot(_ name: String, ago: TimeInterval, _ screen: DemoScreen) throws -> [T3Work.Shot] {
+            let file = folder.appendingPathComponent("\(name).png")
+            let renderer = ImageRenderer(content: screen)
+            renderer.scale = 2
+            guard let tiff = renderer.nsImage?.tiffRepresentation,
+                  let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return [] }
+            try png.write(to: file)
+            return [T3Work.Shot(path: file.path, at: Date(timeIntervalSinceNow: -ago))]
+        }
+        return try [
+            "Apple Pay checkout": T3Work.Summary(
+                shots: shot("checkout", ago: 200, DemoScreen(title: "Checkout", rows: ["Card number", "Expiry date", "Name on card"], button: "Pay $48.00", phone: true)),
+                questions: [.init(text: "Should the Apple Pay button go above or below the card form?", options: ["Above", "Below"])]),
+            "Gift card balance API": T3Work.Summary(
+                shots: shot("gift-card", ago: 45, DemoScreen(title: "Gift card", rows: ["Balance: $25.00", "Expires in 11 months"], button: "Use on this order", phone: false))),
+            "Export orders as CSV": T3Work.Summary(
+                shots: shot("export", ago: 300, DemoScreen(title: "Orders", rows: ["#1042  Ready to ship", "#1041  Shipped", "#1040  Shipped"], button: "Export CSV", phone: false))),
+            "Fix flaky inventory sync": T3Work.Summary(
+                latest: "The race is in the retry path: two workers can claim the same batch. Writing a test that reproduces it before I change the lock."),
+            "t3:review": T3Work.Summary(latest: "Reading the diff on #418. The lock now covers the retry too, so I'm checking what happens when a worker dies while it holds it."),
+        ]
+    }
 
     static let reviewRequested = [
         ReviewPR(pr: pr(431, "Rate-limit the public API", author: "jane-doe", age: 5 * 3600),
@@ -92,4 +137,37 @@ enum Demo {
                         age: 9 * 86400, newCommits: true),
                  requestedAt: nil, myReview: "CHANGES_REQUESTED", myReviewAt: Date(timeIntervalSinceNow: -2 * 86400)),
     ]
+}
+
+/// A made-up app screen that stands in for an agent's screenshot.
+struct DemoScreen: View {
+    let title: String
+    let rows: [String]
+    let button: String
+    let phone: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.system(size: 22, weight: .bold))
+            ForEach(rows, id: \.self) { row in
+                Text(row)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color(white: 0.35))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(11)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color(white: 0.95)))
+            }
+            Spacer(minLength: 0)
+            Text(button)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: phone ? .infinity : 180)
+                .padding(.vertical, 11)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Color(red: 0.15, green: 0.36, blue: 0.85)))
+        }
+        .padding(22)
+        .frame(width: phone ? 250 : 560, height: phone ? 440 : 340)
+        .background(Color.white)
+        .foregroundStyle(.black)
+    }
 }

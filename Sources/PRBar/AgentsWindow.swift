@@ -1,0 +1,390 @@
+import AppKit
+import SwiftUI
+
+/// Whether the Agents window can be seen, so polling stops while it can't.
+final class AgentsWindowVisibility: ObservableObject {
+    static let shared = AgentsWindowVisibility()
+    @Published fileprivate(set) var visible = false
+}
+
+/// The Agents window: the chat with the CEO on the left, and what every agent is working on to the right.
+final class AgentsWindow: NSObject, NSWindowDelegate {
+    private let store: Store
+    private let ceo = CEO()
+    private let work = AgentWork()
+    private var timer: Timer?
+
+    private lazy var window: NSWindow = {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 720),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
+        window.title = "Agents"
+        window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: 720, height: 420)
+        window.contentViewController = NSHostingController(rootView: AgentsView(store: store, work: work, ceo: ceo))
+        window.setContentSize(NSSize(width: 1080, height: 720))
+        window.center()
+        window.setFrameAutosaveName("agents")
+        window.delegate = self
+        return window
+    }()
+
+    init(store: Store) {
+        self.store = store
+    }
+
+    func show() {
+        Self.installMenu()
+        NSApp.activate()
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        setVisible(true)
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        setVisible(window.occlusionState.contains(.visible))
+    }
+
+    func windowWillClose(_ notification: Notification) { setVisible(false) }
+
+    private func setVisible(_ visible: Bool) {
+        guard visible != AgentsWindowVisibility.shared.visible else { return }
+        AgentsWindowVisibility.shared.visible = visible
+        timer?.invalidate()
+        timer = nil
+        guard visible else { return }
+        refresh()
+        ceo.checkConnection()
+        let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in self?.refresh() }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    private func refresh() { work.refresh(store.agents.map(\.agent)) }
+
+    /// A menu bar app shows no menus, but ⌘C, ⌘V, ⌘Z and ⌘W only work when a menu has them.
+    private static func installMenu() {
+        guard NSApp.mainMenu == nil else { return }
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let window = NSMenu(title: "Window")
+        window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+
+        let menu = NSMenu()
+        for submenu in [NSMenu(title: "PRBar"), edit, window] {
+            let item = NSMenuItem()
+            item.submenu = submenu
+            menu.addItem(item)
+        }
+        NSApp.mainMenu = menu
+    }
+}
+
+struct AgentsView: View {
+    @ObservedObject var store: Store
+    @ObservedObject var work: AgentWork
+    @ObservedObject var ceo: CEO
+    /// The agent whose work fills the window, by id.
+    @State private var viewing: String?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            CEOChat(ceo: ceo).frame(width: 340)
+            Divider()
+            board.overlay {
+                if let linked = store.agents.first(where: { $0.id == viewing }) {
+                    WorkViewer(linked: linked, summary: work.summary(of: linked.agent)) { viewing = nil }
+                }
+            }
+        }
+        .frame(minWidth: 720, minHeight: 420)
+    }
+
+    /// The agents in the order they need attention. One whose own turn is over but has a subagent
+    /// running still counts as working.
+    struct Groups {
+        var needsYou: [Store.LinkedAgent] = []
+        var working: [Store.LinkedAgent] = []
+        var idle: [Store.LinkedAgent] = []
+
+        init(_ agents: [Store.LinkedAgent]) {
+            for linked in agents {
+                switch linked.agent.state {
+                case .needsYou: needsYou.append(linked)
+                case .working, .watching: working.append(linked)
+                case .idle where linked.agent.runningSubagents > 0: working.append(linked)
+                case .idle: idle.append(linked)
+                }
+            }
+        }
+    }
+
+    private var board: some View {
+        let groups = Groups(store.agents)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if store.agents.isEmpty { EmptyLine(text: "No agents on this Mac right now") }
+                cards("Needs you", groups.needsYou, .needsYou)
+                cards("Working", groups.working, .working)
+                cards("Idle", groups.idle, .idle)
+            }
+            .padding(16)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private static let columns = [GridItem(.adaptive(minimum: 260), spacing: 14, alignment: .top)]
+
+    @ViewBuilder private func cards(_ title: String, _ agents: [Store.LinkedAgent], _ indicator: Indicator) -> some View {
+        if !agents.isEmpty {
+            let visible = agents.filter { !work.summary(of: $0.agent).isEmpty }
+            VStack(alignment: .leading, spacing: 8) {
+                BoardHeader(title: title, count: agents.count, indicator: indicator)
+                LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 16) {
+                    ForEach(visible) { linked in
+                        WorkCard(linked: linked, summary: work.summary(of: linked.agent),
+                                 startedByCEO: ceo.chat.started.contains(linked.id)) { viewing = linked.id }
+                    }
+                }
+                // Mostly agents outside T3 Code, whose work can't be seen from here.
+                LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 0) {
+                    ForEach(agents.filter { work.summary(of: $0.agent).isEmpty }) { AgentRow(linked: $0, focused: false) }
+                }
+            }
+        }
+    }
+}
+
+private struct BoardHeader: View {
+    let title: String
+    let count: Int
+    let indicator: Indicator
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title).font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(indicator == .needsYou ? indicator.color : .primary)
+            Text(verbatim: "\(count)").font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary)
+        }
+        .padding(.leading, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+// MARK: Chat
+
+private struct CEOChat: View {
+    @ObservedObject var ceo: CEO
+    @FocusState private var writing: Bool
+
+    private var isNew: Bool { ceo.chat.entries.isEmpty && ceo.queued.isEmpty }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            if isNew { introduction } else { log }
+            connection
+            if let error = ceo.error { notice(error) }
+            composer
+        }
+        .environment(\.openURL, OpenURLAction { url in
+            NSWorkspace.shared.open(T3Agents.desktopURL(for: url))
+            return .handled
+        })
+        .onAppear { writing = true }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text("CEO").font(.system(size: 13, weight: .semibold))
+            if ceo.working {
+                ProgressView().controlSize(.mini)
+                Text("Working").font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if ceo.working { Button("Stop") { ceo.stop() }.controlSize(.small) }
+            Menu {
+                Button("New Chat") { ceo.startOver() }.disabled(isNew || ceo.working)
+                Button("Change the CEO's Access…") { ceo.connect() }.disabled(ceo.working || ceo.connection == .connecting)
+                Button("Show the CEO's Instructions") {
+                    try? CEO.writeInstructions(to: ceoFolder)
+                    NSWorkspace.shared.activateFileViewerSelecting([ceoFolder.appendingPathComponent(CEO.instructionsName)])
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("CEO options")
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 38)
+    }
+
+    private var introduction: some View {
+        VStack(spacing: 6) {
+            Text("Tell the CEO what you want done").font(.system(size: 13, weight: .medium))
+            Text("It reads, messages, starts and stops your agents in T3 Code for you.")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+        }
+        .multilineTextAlignment(.center)
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var log: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(ceo.chat.entries) { EntryView(content: $0.content) }
+                ForEach(Array(ceo.queued.enumerated()), id: \.offset) { EntryView(content: .you($0.element)).opacity(0.6) }
+            }
+            .padding(14)
+        }
+        .defaultScrollAnchor(.bottom)
+        .frame(maxHeight: .infinity)
+    }
+
+    /// T3 Code starts at Auto, and doesn't let the CEO message a thread that may do more than the CEO.
+    private static let accessHint = "Choose Full access there if your agents run with full access."
+
+    @ViewBuilder private var connection: some View {
+        switch ceo.connection {
+        case .needed:
+            ConnectionBox(title: "Connect the CEO to T3 Code", text: "T3 Code asks you to approve it in your browser. \(Self.accessHint)") {
+                Button("Connect") { ceo.connect() }.buttonStyle(.borderedProminent)
+            }
+        case .connecting:
+            ConnectionBox(title: "Approve the CEO in your browser", text: Self.accessHint, waiting: true) {
+                Button("Open Again") { ceo.openApprovalAgain() }
+                Button("Cancel") { ceo.cancelConnecting() }
+            }
+        case .unreachable:
+            ConnectionBox(title: "T3 Code isn't answering", text: "The CEO works through T3 Code, so it has to be running.") {
+                Button("Try Again") { ceo.checkConnection() }
+            }
+        case .unknown, .ready:
+            EmptyView()
+        }
+    }
+
+    private func notice(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Text(text).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 12))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+    }
+
+    private var composer: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField("Message the CEO", text: $ceo.draft, axis: .vertical)
+                .textFieldStyle(.plain)
+                .lineLimit(1...8)
+                .font(.system(size: 13))
+                .focused($writing)
+                .onSubmit { ceo.send() }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.05)))
+                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.12)))
+            Button { ceo.send() } label: {
+                Image(systemName: "arrow.up.circle.fill").font(.system(size: 22))
+                    .foregroundStyle(ceo.canSend ? Color.accentColor : .secondary)
+            }
+            .buttonStyle(.plain)
+            .disabled(!ceo.canSend)
+            .padding(.bottom, 3)
+            .help("Send (Return). Option-Return adds a line.")
+            .accessibilityLabel("Send")
+        }
+        .padding(12)
+    }
+}
+
+/// What the CEO needs before it can reach your agents.
+private struct ConnectionBox<Buttons: View>: View {
+    let title: String
+    let text: String
+    var waiting = false
+    @ViewBuilder let buttons: Buttons
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 7) {
+                if waiting { ProgressView().controlSize(.small) }
+                Text(title).font(.system(size: 13, weight: .semibold))
+            }
+            Text(text).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) { buttons }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.1)))
+        .padding(.horizontal, 12)
+    }
+}
+
+private struct EntryView: View {
+    let content: CEO.Entry.Content
+
+    var body: some View {
+        switch content {
+        case .you(let text):
+            Text(text)
+                .textSelection(.enabled)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 11).fill(Color.accentColor.opacity(0.18)))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.leading, 36)
+                .font(.system(size: 13))
+        case .reply(let text):
+            Text(markdown(text))
+                .textSelection(.enabled)
+                .font(.system(size: 13))
+                .fixedSize(horizontal: false, vertical: true)
+        case .action(let action):
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: action.failed ? "exclamationmark.triangle" : symbol(action.kind))
+                    .foregroundStyle(action.failed ? .orange : .secondary)
+                    .frame(width: 14)
+                Text(action.failed ? "\(action.label), but it failed" : action.label).foregroundStyle(.secondary)
+                Text(action.target).fontWeight(.medium).lineLimit(1)
+            }
+            .font(.system(size: 12))
+            .accessibilityElement(children: .combine)
+        case .failure(let message):
+            Label(message, systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(.orange)
+        }
+    }
+
+    private func symbol(_ kind: CEO.Action.Kind) -> String {
+        switch kind {
+        case .sent: return "arrow.turn.up.right"
+        case .started: return "plus"
+        case .stopped: return "stop.fill"
+        case .answered: return "checkmark"
+        }
+    }
+}
+
+/// Bold, code and links in a chat message, with its line breaks and lists as they were written.
+func markdown(_ text: String) -> AttributedString {
+    let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace,
+                                                          failurePolicy: .returnPartiallyParsedIfPossible)
+    return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+}

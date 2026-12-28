@@ -1,11 +1,12 @@
 import AppKit
 import SwiftUI
 
-/// Keyboard control of the panel: ⌘1, ⌘2 and ⌘3 pick a tab, ↑ and ↓ move through the rows,
-/// Return opens the selected one like a click, and Esc closes the panel.
+/// Keyboard control of the panel: ⌘1 and ⌘2 pick a tab, ⌘3 opens the Agents window, ↑ and ↓ move
+/// through the rows, Return opens the selected one like a click, and Esc closes the panel.
 final class PanelNavigator: ObservableObject {
     /// The selected row's id, as `Item.id` makes it; nil until an arrow key is pressed.
     @Published var selection: String?
+    var openAgents: () -> Void = {}
 
     /// A row the keyboard can reach, and what Return does with it.
     struct Item {
@@ -31,9 +32,6 @@ final class PanelNavigator: ObservableObject {
                 + section("agents", store.agents.filter { $0.agent.state != .needsYou }, agent)
         case .review:
             return section("requested", store.reviewRequested, review) + section("updated", store.reviewUpdated, review)
-        case .diagram:
-            let (trees, idle) = DiagramView.groups(store.agents)
-            return (trees + idle).map(agent)
         }
     }
 
@@ -46,7 +44,7 @@ final class PanelNavigator: ObservableObject {
     }
 
     enum Command: Equatable {
-        case tab(PanelView.Tab), move(Int), open, close
+        case tab(PanelView.Tab), agents, move(Int), open, close
     }
 
     /// What a key press asks for, or nil for keys the panel leaves to the views (⌘R, typing in menus…).
@@ -56,7 +54,7 @@ final class PanelNavigator: ObservableObject {
             switch characters {
             case "1": return .tab(.mine)
             case "2": return .tab(.review)
-            case "3": return .tab(.diagram)
+            case "3": return .agents
             default: return nil
             }
         }
@@ -81,6 +79,8 @@ final class PanelNavigator: ObservableObject {
         case .tab(let new):
             defaults.set(new.rawValue, forKey: PanelView.tabKey)
             selection = nil
+        case .agents:
+            openAgents()
         case .move(let step):
             selection = Self.move(from: selection, by: step, in: Self.items(in: tab, store: store, folded: folded).map(\.id))
         case .open:
