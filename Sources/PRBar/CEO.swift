@@ -12,6 +12,9 @@ final class CEO: ObservableObject {
         var at: Date? = Date()
         /// The CEO wrote this on its own, not as an answer.
         var unprompted: Bool? = nil
+        /// What you quoted from the chat, and the image files you shared, with your message.
+        var quotes: [String]? = nil
+        var images: [URL]? = nil
     }
 
     /// Something the CEO did to an agent.
@@ -40,14 +43,34 @@ final class CEO: ObservableObject {
         var told: [String]?
     }
 
+    /// What you send: your text, with what you quoted and the images you added.
+    struct Message: Equatable {
+        var text = ""
+        var quotes: [String] = []
+        var images: [URL] = []
+
+        /// The message as the CEO reads it. The images themselves go along with it.
+        var prompt: String {
+            var parts = quotes.map { quote in
+                "[The user quotes this from the chat:]\n" + quote.components(separatedBy: "\n").map { "> \($0)" }.joined(separator: "\n")
+            }
+            parts += images.map { "[The user added an image. It's saved at \($0.path)]" }
+            if !text.isEmpty { parts.append(text) }
+            return parts.joined(separator: "\n\n")
+        }
+    }
+
     enum Connection { case unknown, needed, unreachable, connecting, ready }
 
     @Published var draft = "" {
         didSet { if draft != oldValue { typedAt = Date() } }
     }
+    /// Quoted and added to the message you're writing.
+    @Published private(set) var quotes: [String] = []
+    @Published private(set) var images: [URL] = []
     @Published private(set) var chat: Chat
     /// Messages written while the CEO works; they're its next turn.
-    @Published private(set) var queued: [String] = []
+    @Published private(set) var queued: [Message] = []
     @Published private(set) var working = false
     /// Working, and the answer isn't complete yet.
     @Published private(set) var thinking = false
@@ -76,8 +99,9 @@ final class CEO: ObservableObject {
     private var approval: Process?
     /// Counts the logins, so one that was given up can't answer for the next.
     private var approvals = 0
-    /// The message of the turn that's running, to send again when T3 Code wasn't connected.
-    private var current = ""
+    /// The messages of the turn that's running, to send again when T3 Code wasn't connected.
+    private var current: [Message] = []
+    private let imageFiles: CEOImages
     private var typedAt = Date.distantPast
     private var watch = CEOWatch()
     private var agents: [String: Store.LinkedAgent] = [:]
@@ -94,6 +118,7 @@ final class CEO: ObservableObject {
     /// Without a `file`, the chat isn't kept.
     init(file: URL? = ceoFolder.appendingPathComponent("chat.json"), chat: Chat? = nil) {
         self.file = file
+        imageFiles = CEOImages(folder: (file?.deletingLastPathComponent() ?? FileManager.default.temporaryDirectory).appendingPathComponent("images"))
         instructions = file.map { CEOInstructions.load(from: $0.deletingLastPathComponent()) } ?? ""
         let saved = file.flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode(Chat.self, from: $0) }
         self.chat = chat ?? saved ?? Chat()
@@ -102,14 +127,40 @@ final class CEO: ObservableObject {
     // MARK: Chat
 
     var canSend: Bool {
-        connection != .connecting && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        connection != .connecting && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty)
+    }
+
+    func quote(_ text: String) {
+        if !quotes.contains(text) { quotes.append(text) }
+        typedAt = Date()
+    }
+
+    func removeQuote(_ text: String) { quotes.removeAll { $0 == text } }
+
+    /// Adds images to the message you're writing.
+    func add(_ pictures: [Data]) {
+        do {
+            let saved = try pictures.compactMap(imageFiles.save)
+            images += saved
+            error = saved.count == pictures.count && !pictures.isEmpty ? nil : "That isn't an image PRBar can read"
+            typedAt = Date()
+        } catch {
+            self.error = "Couldn't save the image: \(error.localizedDescription)"
+        }
+    }
+
+    func removeImage(_ file: URL) {
+        images.removeAll { $0 == file }
+        try? FileManager.default.removeItem(at: file)
     }
 
     /// Sends the draft, or keeps it for the next turn while the CEO works.
     func send() {
         guard canSend else { return }
-        queued.append(draft)
+        queued.append(Message(text: draft, quotes: quotes, images: images))
         draft = ""
+        quotes = []
+        images = []
         error = nil
         // Connecting sends it.
         if !working, connection != .needed { startTurn() }
@@ -127,23 +178,26 @@ final class CEO: ObservableObject {
 
     private func startTurn() {
         guard !queued.isEmpty else { return }
-        current = queued.joined(separator: "\n\n")
+        current = queued
         queued = []
-        chat.entries.append(Entry(content: .you(current)))
+        chat.entries += current.map {
+            Entry(content: .you($0.text), quotes: $0.quotes.isEmpty ? nil : $0.quotes, images: $0.images.isEmpty ? nil : $0.images)
+        }
+        let prompt = current.map(\.prompt).joined(separator: "\n\n")
         // What it wrote on its own came from another session, so its chat has to hear about it.
         let told = chat.told ?? []
-        let message = told.isEmpty ? current : """
+        let message = told.isEmpty ? prompt : """
             [From PRBar, not the user: you wrote this to the user on your own since their last message]
             \(told.joined(separator: "\n\n"))
             [End. The user's message:]
-            \(current)
+            \(prompt)
             """
         working = true
         thinking = true
         do {
             try FileManager.default.createDirectory(at: ceoFolder, withIntermediateDirectories: true)
             CEOInstructions.removeOldFile(in: ceoFolder)
-            turn = try CEOSession(.chat(session: chat.session, resuming: chat.begun), message: message,
+            turn = try CEOSession(.chat(session: chat.session, resuming: chat.begun), message: message, images: current.flatMap(\.images),
                                   instructions: CEOInstructions.full(yours: instructions),
                                   onEvent: { [weak self] in self?.handle($0) }, onEnd: { [weak self] in self?.ended($0) })
         } catch {
@@ -199,8 +253,8 @@ final class CEO: ObservableObject {
         if !chat.begun { chat.session = UUID().uuidString.lowercased() }
         if connection == .needed {
             // Not sent after all; connecting sends it.
-            if case .you? = chat.entries.last?.content { chat.entries.removeLast() }
-            queued.insert(current, at: 0)
+            chat.entries.removeLast(min(current.count, chat.entries.count))
+            queued.insert(contentsOf: current, at: 0)
         } else if let problem {
             error = problem
         }
@@ -275,7 +329,7 @@ final class CEO: ObservableObject {
     }
 
     private var isTyping: Bool {
-        AgentsWindowVisibility.shared.visible && !draft.isEmpty && -typedAt.timeIntervalSinceNow < Self.typingPause
+        AgentsWindowVisibility.shared.visible && !(draft.isEmpty && quotes.isEmpty && images.isEmpty) && -typedAt.timeIntervalSinceNow < Self.typingPause
     }
 
     private var isOn: Bool {

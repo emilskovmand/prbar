@@ -53,6 +53,7 @@ enum CEOInstructions {
         - When the user asks for a feature or a change, decide yourself where it goes. Send it to an existing thread when it continues or corrects that thread's work, or touches the same code that thread is changing right now. Otherwise start a new thread for it, in the project it belongs to, in its own worktree when it will change files. Tell the user which you chose.
         - Avoid merge conflicts. Before you start a new thread, check which threads are changing the same project, and what they're changing. If the new work would probably touch the same files, send it to that thread, or wait until its work is merged.
         - A new worktree only has what is committed. If the new work builds on changes that aren't merged yet, don't start it from the default branch without them: send it to the thread that has them, start it from that thread's branch once they're committed, or tell the user what has to be merged first.
+        - The user can add images to a message, and you see them. When an agent should see one too, put the file path you got with it in your message to the agent: the agents run on this Mac and can open the file.
         - When you start a thread next to others, tell it which threads are working nearby, and which areas to stay out of.
         - Only start work the user asked for.
         - Stop a thread only when the user asks for that, or for something that can't happen while it runs.

@@ -54,7 +54,7 @@ final class CEOTests: XCTestCase {
         ceo.draft = "Stop everything"
         ceo.send()
         XCTAssertFalse(ceo.working)
-        XCTAssertEqual(ceo.queued, ["Stop everything"])
+        XCTAssertEqual(ceo.queued, [CEO.Message(text: "Stop everything")])
     }
 
     func testSaysWhenAnotherModelAnswered() {
@@ -147,5 +147,59 @@ final class CEOTests: XCTestCase {
         try Data("Mine".utf8).write(to: old)
         CEOInstructions.removeOldFile(in: dir.url)
         XCTAssertEqual(try String(contentsOf: old, encoding: .utf8), "Mine")
+    }
+
+    func testQuotesAndImagesGoWithTheMessage() throws {
+        let dir = try TemporaryDirectory()
+        let ceo = CEO(file: dir.url.appendingPathComponent("chat.json"))
+        ceo.handle(.tools(status: "needs-auth"))  // so nothing is really sent
+        ceo.draft = "Half a thought"
+        ceo.quote("First line\nsecond line")
+        ceo.quote("First line\nsecond line")
+        ceo.quote("Another")
+        XCTAssertEqual(ceo.draft, "Half a thought", "what you typed stays")
+        XCTAssertEqual(ceo.quotes, ["First line\nsecond line", "Another"])
+        ceo.removeQuote("Another")
+
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
+                                      hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        ceo.add([bitmap.tiffRepresentation!])
+        let image = try XCTUnwrap(ceo.images.first)
+        XCTAssertEqual(image.pathExtension, "png", "saved as a type Claude reads")
+        XCTAssertEqual((CEOImages.block(for: image)?["source"] as? [String: Any])?["media_type"] as? String, "image/png")
+        ceo.send()
+        let sent = try XCTUnwrap(ceo.queued.first)
+        XCTAssertEqual(sent.prompt, """
+            [The user quotes this from the chat:]
+            > First line
+            > second line
+
+            [The user added an image. It's saved at \(image.path)]
+
+            Half a thought
+            """)
+        XCTAssertTrue(ceo.quotes.isEmpty && ceo.images.isEmpty && ceo.draft.isEmpty)
+    }
+
+    func testAFileThatIsNoImageIsRefused() throws {
+        let dir = try TemporaryDirectory()
+        let ceo = CEO(file: dir.url.appendingPathComponent("chat.json"))
+        ceo.add([Data("not a picture".utf8)])
+        XCTAssertTrue(ceo.images.isEmpty)
+        XCTAssertNotNil(ceo.error)
+        XCTAssertFalse(ceo.canSend)
+    }
+
+    func testPastingTextStaysText() {
+        let pasteboard = NSPasteboard(name: .init("prbar-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString("hello", forType: .string)
+        XCTAssertNil(CEOImages.images(on: pasteboard))
+        pasteboard.setData(Data([1]), forType: .png)
+        XCTAssertNil(CEOImages.images(on: pasteboard), "text that comes with a picture of itself")
+        pasteboard.clearContents()
+        pasteboard.setData(Data([1]), forType: .png)
+        XCTAssertEqual(CEOImages.images(on: pasteboard), [Data([1])])
     }
 }

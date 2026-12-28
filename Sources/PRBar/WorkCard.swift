@@ -236,7 +236,7 @@ private struct ArrowKeys: NSViewRepresentable {
 }
 
 /// A screenshot fitted into the space it gets.
-private struct ShotImage: View {
+struct ShotImage: View {
     let shot: T3Work.Shot
     let pixels: Int
     @State private var image: NSImage?

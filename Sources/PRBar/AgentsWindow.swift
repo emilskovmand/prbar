@@ -1,6 +1,7 @@
 import AppKit
 import PRBarCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Whether the Agents window can be seen, so polling stops while it can't.
 final class AgentsWindowVisibility: ObservableObject {
@@ -15,6 +16,8 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
     private let work = AgentWork()
     private var timer: Timer?
     private var clickMonitor: Any?
+    private var dragWait: Timer?
+    private var hidesAfterFullScreen = false
 
     private lazy var window: NSWindow = {
         // Room for two agents side by side, on a screen that has it.
@@ -44,10 +47,14 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
 
     func show() {
         Self.installMenu()
+        // On top of an app in fullscreen, where the menu bar was clicked, instead of sliding to the desktop.
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         NSApp.activate()
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         setVisible(true)
+        // Only now, since a window that may go fullscreen itself doesn't open over another one's.
+        DispatchQueue.main.async { [window] in window.collectionBehavior = [.moveToActiveSpace, .fullScreenPrimary] }
         // Some clicks, such as on another menu bar icon, leave PRBar the active app.
         if clickMonitor == nil {
             clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
@@ -60,6 +67,45 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
     /// was, and the CEO keeps working. While you approve the CEO in the browser it stays.
     private func clickedOutside() {
         guard window.isVisible, ceo.connection != .connecting else { return }
+        // The click may start dragging an image over here, so wait and see where the mouse is let go.
+        guard NSEvent.pressedMouseButtons & 1 == 0 else {
+            if dragWait == nil { waitForDrag() }
+            return
+        }
+        hide()
+    }
+
+    private func waitForDrag() {
+        let drags = NSPasteboard(name: .drag).changeCount
+        dragWait = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] timer in
+            guard let self, NSEvent.pressedMouseButtons & 1 == 0 else { return }
+            timer.invalidate()
+            self.dragWait = nil
+            let dropped = NSPasteboard(name: .drag).changeCount != drags && self.window.frame.contains(NSEvent.mouseLocation)
+            if dropped {
+                NSApp.activate()
+                self.window.makeKeyAndOrderFront(nil)
+            } else if !NSApp.isActive || !self.window.frame.contains(NSEvent.mouseLocation) {
+                self.hide()
+            }
+        }
+    }
+
+    private func hide() {
+        guard window.isVisible else { return }
+        if window.styleMask.contains(.fullScreen) {
+            // It has to leave its own screen first; `windowDidExitFullScreen` hides it then.
+            hidesAfterFullScreen = true
+            window.toggleFullScreen(nil)
+        } else {
+            window.orderOut(nil)
+        }
+        hidden()
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        guard hidesAfterFullScreen else { return }
+        hidesAfterFullScreen = false
         window.orderOut(nil)
         hidden()
     }
@@ -107,7 +153,10 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
         window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
 
         let menu = NSMenu()
-        for submenu in [NSMenu(title: "PRBar"), edit, window] {
+        let view = NSMenu(title: "View")
+        let fullScreen = view.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        fullScreen.keyEquivalentModifierMask = [.command, .control]
+        for submenu in [NSMenu(title: "PRBar"), edit, view, window] {
             let item = NSMenuItem()
             item.submenu = submenu
             menu.addItem(item)
@@ -243,6 +292,7 @@ private struct CEOChat: View {
     @FocusState private var writing: Bool
     @AppStorage(CEO.writesKey) private var writesOnItsOwn = true
     @State private var editingInstructions = false
+    @State private var dropping = false
 
     private var isNew: Bool { ceo.chat.entries.isEmpty && ceo.queued.isEmpty }
 
@@ -255,11 +305,23 @@ private struct CEOChat: View {
             if let error = ceo.error { notice(error) }
             composer
         }
+        .onDrop(of: [.image, .fileURL], isTargeted: $dropping) { providers in
+            Task { ceo.add(await droppedImages(providers)) }
+            return true
+        }
+        .overlay {
+            if dropping {
+                RoundedRectangle(cornerRadius: 10).strokeBorder(Color.accentColor, lineWidth: 2)
+                    .background(Color.accentColor.opacity(0.08))
+                    .padding(4)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay {
             if editingInstructions { InstructionsEditor(ceo: ceo) { editingInstructions = false } }
         }
         .environment(\.openURL, OpenURLAction { url in
-            NSWorkspace.shared.open(T3Agents.desktopURL(for: url))
+            openChatLink(url)
             return .handled
         })
         .onAppear { writing = true }
@@ -300,17 +362,23 @@ private struct CEOChat: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// Quotes part of a message in the one you're writing.
+    private func quote(_ text: String) {
+        ceo.quote(text)
+        writing = true
+    }
+
     private var log: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(ceo.chat.entries) { entry in
                     if entry.unprompted == true, case .reply(let text) = entry.content {
-                        CEOMessage(text: text, at: entry.at, isNew: ceo.isUnread(entry))
+                        CEOMessage(text: text, at: entry.at, isNew: ceo.isUnread(entry), quote: quote)
                     } else {
-                        EntryView(content: entry.content)
+                        EntryView(entry: entry, quote: quote)
                     }
                 }
-                ForEach(Array(ceo.queued.enumerated()), id: \.offset) { EntryView(content: .you($0.element)).opacity(0.6) }
+                ForEach(Array(ceo.queued.enumerated()), id: \.offset) { YourMessage(message: $0.element).opacity(0.6) }
                 if ceo.thinking { ThinkingRow() }
             }
             .padding(14)
@@ -354,35 +422,181 @@ private struct CEOChat: View {
     }
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField("Message the CEO", text: $ceo.draft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .lineLimit(1...8)
-                .font(.system(size: 13))
-                .focused($writing)
-                .onSubmit { ceo.send() }
-                .onKeyPress(keys: [.return], phases: .down) { press in
-                    // Without this, Shift-Return sends like Return does.
-                    guard press.modifiers.contains(.shift), let editor = NSApp.keyWindow?.firstResponder as? NSTextView
-                    else { return .ignored }
-                    editor.insertNewlineIgnoringFieldEditor(nil)
-                    return .handled
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(ceo.quotes, id: \.self) { quote in
+                HStack(alignment: .top, spacing: 6) {
+                    QuoteView(text: quote, lines: 3)
+                    RemoveButton(label: "Remove the quote") { ceo.removeQuote(quote) }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.05)))
-                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.12)))
-            Button { ceo.send() } label: {
-                Image(systemName: "arrow.up.circle.fill").font(.system(size: 22))
-                    .foregroundStyle(ceo.canSend ? Color.accentColor : .secondary)
             }
-            .buttonStyle(.plain)
-            .disabled(!ceo.canSend)
-            .padding(.bottom, 3)
-            .help("Send (Return). Shift-Return adds a line.")
-            .accessibilityLabel("Send")
+            if !ceo.images.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(ceo.images, id: \.self) { file in
+                            Thumbnail(file: file, height: 64)
+                                .overlay(alignment: .topTrailing) { RemoveButton(label: "Remove the image") { ceo.removeImage(file) }.padding(3) }
+                        }
+                    }
+                }
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                Button(action: pickImages) {
+                    Image(systemName: "photo.badge.plus").font(.system(size: 15)).foregroundStyle(.secondary).frame(width: 22, height: 30)
+                }
+                .buttonStyle(.plain)
+                .help("Add an image. You can also paste one or drag it here.")
+                .accessibilityLabel("Add an image")
+                field
+                Button { ceo.send() } label: {
+                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 22))
+                        .foregroundStyle(ceo.canSend ? Color.accentColor : .secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(!ceo.canSend)
+                .padding(.bottom, 3)
+                .help("Send (Return). Shift-Return adds a line.")
+                .accessibilityLabel("Send")
+            }
         }
         .padding(12)
+        .background(ImagePaste { ceo.add($0) })
+    }
+
+    private var field: some View {
+        TextField("Message the CEO", text: $ceo.draft, axis: .vertical)
+            .textFieldStyle(.plain)
+            .lineLimit(1...8)
+            .font(.system(size: 13))
+            .focused($writing)
+            .onSubmit { ceo.send() }
+            .onKeyPress(keys: [.return], phases: .down) { press in
+                // Without this, Shift-Return sends like Return does.
+                guard press.modifiers.contains(.shift), let editor = NSApp.keyWindow?.firstResponder as? NSTextView
+                else { return .ignored }
+                editor.insertNewlineIgnoringFieldEditor(nil)
+                return .handled
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.12)))
+    }
+
+    private func pickImages() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Add"
+        guard let window = NSApp.keyWindow else { return }
+        panel.beginSheetModal(for: window) { answer in
+            if answer == .OK { ceo.add(panel.urls.compactMap { try? Data(contentsOf: $0) }) }
+        }
+    }
+}
+
+/// The pictures in what was dropped on the chat; empty when there are none.
+private func droppedImages(_ providers: [NSItemProvider]) async -> [Data] {
+    var images: [Data] = []
+    for provider in providers {
+        // A file from Finder first: its own bytes, not a picture of its icon.
+        let file: URL? = await withCheckedContinuation { done in
+            guard provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) else { return done.resume(returning: nil) }
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in done.resume(returning: url) }
+        }
+        if let file, let data = try? Data(contentsOf: file) {
+            images.append(data)
+            continue
+        }
+        let data: Data? = await withCheckedContinuation { done in
+            guard provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else { return done.resume(returning: nil) }
+            provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in done.resume(returning: data) }
+        }
+        if let data { images.append(data) }
+    }
+    return images
+}
+
+/// Takes ⌘V when there's an image to paste; text fields only take text.
+private struct ImagePaste: NSViewRepresentable {
+    let paste: ([Data]) -> Void
+
+    final class KeyView: NSView {
+        var paste: ([Data]) -> Void = { _ in }
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, event.window === self.window, event.charactersIgnoringModifiers == "v",
+                      event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+                      let images = CEOImages.images(on: .general) else { return event }
+                self.paste(images)
+                return nil
+            }
+        }
+
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+    }
+
+    func makeNSView(context: Context) -> KeyView { KeyView() }
+
+    func updateNSView(_ view: KeyView, context: Context) { view.paste = paste }
+}
+
+private struct RemoveButton: View {
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark.circle.fill").font(.system(size: 14)).symbolRenderingMode(.palette)
+                .foregroundStyle(.white, Color.black.opacity(0.55))
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
+/// An image you shared; a click opens it.
+private struct Thumbnail: View {
+    let file: URL
+    let height: CGFloat
+
+    var body: some View {
+        Button { NSWorkspace.shared.open(file) } label: {
+            ShotImage(shot: T3Work.Shot(path: file.path, at: nil), pixels: Int(height * 4))
+                .frame(height: height)
+                .frame(minWidth: 40)
+                .background(Color.primary.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.primary.opacity(0.15)))
+        }
+        .buttonStyle(.plain)
+        .help("Open the image")
+        .accessibilityLabel("Image you shared")
+    }
+}
+
+/// Your message: what you quoted, the images, and your text.
+private struct YourMessage: View {
+    let message: CEO.Message
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            ForEach(message.quotes, id: \.self) { QuoteView(text: $0, lines: 6).fixedSize(horizontal: false, vertical: true) }
+            ForEach(message.images, id: \.self) { Thumbnail(file: $0, height: 130) }
+            if !message.text.isEmpty { Text(message.text).textSelection(.enabled) }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 11).fill(Color.accentColor.opacity(0.18)))
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 36)
+        .font(.system(size: 13))
     }
 }
 
@@ -415,6 +629,7 @@ private struct CEOMessage: View {
     let text: String
     let at: Date?
     let isNew: Bool
+    let quote: (String) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -432,10 +647,7 @@ private struct CEOMessage: View {
                         .background(Capsule().fill(CEO.color))
                 }
             }
-            Text(markdown(text))
-                .textSelection(.enabled)
-                .font(.system(size: 13))
-                .fixedSize(horizontal: false, vertical: true)
+            QuotableText(text: text, quote: quote)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
@@ -551,24 +763,15 @@ private struct ThinkingRow: View {
 }
 
 private struct EntryView: View {
-    let content: CEO.Entry.Content
+    let entry: CEO.Entry
+    let quote: (String) -> Void
 
     var body: some View {
-        switch content {
+        switch entry.content {
         case .you(let text):
-            Text(text)
-                .textSelection(.enabled)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: 11).fill(Color.accentColor.opacity(0.18)))
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.leading, 36)
-                .font(.system(size: 13))
+            YourMessage(message: CEO.Message(text: text, quotes: entry.quotes ?? [], images: entry.images ?? []))
         case .reply(let text):
-            Text(markdown(text))
-                .textSelection(.enabled)
-                .font(.system(size: 13))
-                .fixedSize(horizontal: false, vertical: true)
+            QuotableText(text: text, quote: quote)
         case .action(let action):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: action.failed ? "exclamationmark.triangle" : symbol(action.kind))

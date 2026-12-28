@@ -42,10 +42,10 @@ final class CEOSession {
     private let process = Process()
 
     /// Starts a turn. `onEvent` and `onEnd` are called on the main thread; `onEnd` gets what went wrong, if anything.
-    init(_ kind: Kind, message: String, instructions: String, onEvent: @escaping (Event) -> Void, onEnd: @escaping (String?) -> Void) throws {
+    init(_ kind: Kind, message: String, images: [URL] = [], instructions: String, onEvent: @escaping (Event) -> Void, onEnd: @escaping (String?) -> Void) throws {
         let config = ["mcpServers": [T3Connection.server: ["type": "http", "url": T3Connection.url]]]
         var args = [
-            "claude", "-p", "--output-format", "stream-json", "--verbose", "--model", Self.model,
+            "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", Self.model,
             "--append-system-prompt", instructions, "--system-prompt-snapshot", "off", "--tools", "",
             "--strict-mcp-config", "--mcp-config", String(decoding: try JSONEncoder().encode(config), as: UTF8.self),
         ]
@@ -64,7 +64,8 @@ final class CEOSession {
 
         // From a file rather than a pipe, which would kill PRBar with SIGPIPE if claude quits without reading it.
         let input = FileManager.default.temporaryDirectory.appendingPathComponent("prbar-ceo-\(UUID().uuidString)")
-        try Data(message.utf8).write(to: input)
+        let content = images.compactMap(CEOImages.block) + [["type": "text", "text": message]]
+        try JSONSerialization.data(withJSONObject: ["type": "user", "message": ["role": "user", "content": content]]).write(to: input)
         defer { try? FileManager.default.removeItem(at: input) }
         let out = Pipe(), err = Pipe()
         process.standardInput = try FileHandle(forReadingFrom: input)
