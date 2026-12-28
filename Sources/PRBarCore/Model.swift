@@ -223,7 +223,7 @@ package func shortDate(_ date: Date?) -> String {
     return date.formatted(thisYear ? .dateTime.month(.abbreviated).day() : .dateTime.month(.abbreviated).day().year())
 }
 
-let isoFormatter: ISO8601DateFormatter = {
+package let isoFormatter: ISO8601DateFormatter = {
     let f = ISO8601DateFormatter()
     f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     return f

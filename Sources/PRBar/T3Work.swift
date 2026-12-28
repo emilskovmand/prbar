@@ -27,6 +27,8 @@ final class T3Work {
         var questions: [Question] = []
         /// It wants permission for something, which only you can give, in T3 Code.
         var needsPermission = false
+        /// What it or its subagents have open with you, by request id.
+        var requests: [String] = []
 
         var isEmpty: Bool { self == Summary() }
     }
@@ -50,6 +52,7 @@ final class T3Work {
     func summaries(_ threadIDs: [String]) throws -> [String: Summary] {
         let db = try Database(database)
         seen = seen.filter { threadIDs.contains($0.key) }
+        let open = try openRequests(db)
         var summaries: [String: Summary] = [:]
         for id in threadIDs {
             var summary = Summary()
@@ -58,10 +61,8 @@ final class T3Work {
                 SELECT json_extract(payload_json, '$.text') FROM orchestration_v2_projection_turn_items
                 WHERE thread_id = ? AND type = 'assistant_message' ORDER BY ordinal DESC LIMIT 1
                 """, [id]) { $0.text(0) }.first ?? nil
-            summary.needsPermission = try !db.rows("""
-                SELECT 1 FROM orchestration_v2_projection_runtime_requests
-                WHERE thread_id = ? AND status = 'pending' AND kind <> 'user_input'
-                """, [id]) { _ in true }.isEmpty
+            summary.requests = open.filter { $0.thread == id }.map(\.id)
+            summary.needsPermission = open.contains { $0.thread == id && $0.kind != "user_input" }
             summary.questions = try db.rows("""
                 SELECT json_extract(item.payload_json, '$.questions')
                 FROM orchestration_v2_projection_runtime_requests request
@@ -78,6 +79,64 @@ final class T3Work {
         try Database(database).rows("SELECT title FROM orchestration_v2_projection_threads WHERE thread_id = ?", [threadID]) {
             $0.text(0)
         }.first ?? nil
+    }
+
+    // MARK: Requests
+
+    /// Every open request, once for its own thread and once for each thread above a subagent's.
+    private func openRequests(_ db: Database) throws -> [(id: String, kind: String, thread: String)] {
+        try db.rows("""
+            WITH RECURSIVE open(id, kind, thread_id) AS (
+                SELECT runtime_request_id, kind, thread_id FROM orchestration_v2_projection_runtime_requests
+                WHERE status = 'pending' AND kind <> 'auth_refresh'
+                UNION
+                SELECT open.id, open.kind, json_extract(thread.payload_json, '$.lineage.parentThreadId')
+                FROM open JOIN orchestration_v2_projection_threads thread ON thread.thread_id = open.thread_id
+                WHERE json_extract(thread.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+            )
+            SELECT id, kind, thread_id FROM open WHERE thread_id IS NOT NULL
+            """, []) { ($0.text(0) ?? "", $0.text(1) ?? "", $0.text(2) ?? "") }
+    }
+
+    /// How what the CEO wrote about was dealt with, or nil while it still needs you.
+    func outcome(of watched: CEONews.Watched) throws -> CEONews.Outcome? {
+        let db = try Database(database)
+        let since = isoFormatter.string(from: watched.since)
+        // The requests it had open then. Messages from before 0.1.56 only have the time.
+        let requests = try (watched.requests.isEmpty
+            ? db.rows("""
+                SELECT kind, status, json_extract(payload_json, '$.decision') FROM orchestration_v2_projection_runtime_requests
+                WHERE thread_id = ?1 AND kind <> 'auth_refresh' AND created_at <= ?2 AND (resolved_at IS NULL OR resolved_at > ?2)
+                """, [watched.threadID, since]) { [$0.text(0), $0.text(1), $0.text(2)] }
+            : watched.requests.flatMap { id in
+                try db.rows("""
+                    SELECT kind, status, json_extract(payload_json, '$.decision') FROM orchestration_v2_projection_runtime_requests
+                    WHERE runtime_request_id = ?
+                    """, [id]) { [$0.text(0), $0.text(1), $0.text(2)] }
+            })
+        if requests.contains(where: { $0[1] == "pending" }) { return nil }
+        let outcomes = Set(requests.map { Self.outcome(kind: $0[0], status: $0[1], decision: $0[2]) })
+        if let outcome = outcomes.first { return outcomes.count == 1 ? outcome : .handled }
+
+        // It had finished: a new turn, or putting the thread away, means you or someone else went on with it.
+        let wentOn = try !db.rows("""
+            SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ? AND requested_at > ? LIMIT 1
+            """, [watched.threadID, since]) { _ in true }.isEmpty
+        let isOpen = try !db.rows("""
+            SELECT 1 FROM orchestration_v2_projection_threads
+            WHERE thread_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND json_extract(payload_json, '$.settledAt') IS NULL
+            """, [watched.threadID]) { _ in true }.isEmpty
+        return wentOn || !isOpen ? .handled : nil
+    }
+
+    private static func outcome(kind: String?, status: String?, decision: String?) -> CEONews.Outcome {
+        guard status == "resolved" else { return .handled }
+        if kind == "user_input" { return .answered }
+        switch decision {
+        case "accept", "acceptForSession", "acceptAlways": return .approved
+        case "decline": return .denied
+        default: return .handled
+        }
     }
 
     // MARK: Screenshots

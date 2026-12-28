@@ -10,11 +10,14 @@ final class T3WorkTests: XCTestCase {
     override func setUpWithError() throws {
         dir = try TemporaryDirectory()
         try execute("""
-            CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, title TEXT);
-            CREATE TABLE orchestration_v2_projection_runtime_requests (thread_id TEXT, node_id TEXT, kind TEXT, status TEXT);
+            CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, title TEXT, payload_json TEXT, deleted_at TEXT, archived_at TEXT);
+            CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, requested_at TEXT);
+            CREATE TABLE orchestration_v2_projection_runtime_requests (thread_id TEXT, node_id TEXT, kind TEXT, status TEXT,
+                runtime_request_id TEXT, created_at TEXT, resolved_at TEXT, payload_json TEXT);
             CREATE TABLE orchestration_v2_projection_turn_items (thread_id TEXT, node_id TEXT, ordinal INTEGER, type TEXT,
                 updated_at TEXT, payload_json TEXT);
-            INSERT INTO orchestration_v2_projection_threads VALUES ('sync', 'Fix the sync job');
+            INSERT INTO orchestration_v2_projection_threads VALUES ('sync', 'Fix the sync job', '{}', NULL, NULL),
+                ('child', 'Review', '{"lineage": {"relationshipToParent": "subagent", "parentThreadId": "sync"}}', NULL, NULL);
             """)
     }
 
@@ -66,7 +69,7 @@ final class T3WorkTests: XCTestCase {
         try item(3, "user_input_request", second: 3, node: "answered", #"{"questions": [{"question": "Old?", "options": []}]}"#)
         try item(4, "user_input_request", second: 4, node: "open", #"{"questions": [{"question": "Which lock?", "options": [{"label": "Row"}, {"label": "Table"}]}]}"#)
         try execute("""
-            INSERT INTO orchestration_v2_projection_runtime_requests VALUES
+            INSERT INTO orchestration_v2_projection_runtime_requests (thread_id, node_id, kind, status) VALUES
                 ('sync', 'answered', 'user_input', 'resolved'), ('sync', 'open', 'user_input', 'pending'), ('ceo', 'c', 'command', 'pending');
             """)
         let summaries = try T3Work(stateDirectory: dir.url).summaries(["sync", "ceo"])
@@ -80,5 +83,54 @@ final class T3WorkTests: XCTestCase {
         XCTAssertThrowsError(try T3Work(stateDirectory: dir.url.appendingPathComponent("nothing")).summaries(["sync"]))
         XCTAssertEqual(try T3Work(stateDirectory: dir.url).title(of: "sync"), "Fix the sync job")
         XCTAssertNil(try T3Work(stateDirectory: dir.url).title(of: "gone"))
+    }
+
+    private func request(_ id: String, _ kind: String, _ status: String, created: Int, resolved: Int? = nil, decision: String? = nil, thread: String = "sync") throws {
+        func at(_ second: Int) -> String { String(format: "2026-12-28T10:00:%02d.000Z", second) }
+        try execute("DELETE FROM orchestration_v2_projection_runtime_requests WHERE runtime_request_id = '\(id)'")
+        try execute("""
+            INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('\(thread)', 'n', '\(kind)', '\(status)', '\(id)', '\(at(created))',
+                \(resolved.map { "'\(at($0))'" } ?? "NULL"), '\(decision.map { #"{"decision": "\#($0)"}"# } ?? "{}")')
+            """)
+    }
+
+    func testHowARequestWasDealtWith() throws {
+        let work = T3Work(stateDirectory: dir.url)
+        try request("r", "command", "pending", created: 5, thread: "child")
+        let summary = try XCTUnwrap(work.summaries(["sync"])["sync"])
+        XCTAssertEqual(summary.requests, ["r"], "also a subagent's")
+        XCTAssertTrue(summary.needsPermission)
+
+        let watched = CEONews.Watched(agent: "t3:sync", title: "Sync", since: parseISO("2026-12-28T10:00:10.000Z")!, requests: ["r"])
+        XCTAssertNil(try work.outcome(of: watched))
+        for (kind, status, decision, outcome) in [
+            ("command", "resolved", "accept", CEONews.Outcome.approved), ("command", "resolved", "acceptForSession", .approved),
+            ("file-change", "resolved", "decline", .denied), ("user_input", "resolved", nil, .answered), ("command", "cancelled", nil, .handled),
+        ] as [(String, String, String?, CEONews.Outcome)] {
+            try request("r", kind, status, created: 5, resolved: 20, decision: decision, thread: "child")
+            XCTAssertEqual(try work.outcome(of: watched), outcome)
+        }
+    }
+
+    /// A message from before PRBar remembered the request goes by the time it was written.
+    func testOldMessagesGoByTime() throws {
+        let work = T3Work(stateDirectory: dir.url)
+        let watched = CEONews.Watched(agent: "t3:sync", title: "Sync", since: parseISO("2026-12-28T10:00:10.000Z")!)
+        try request("earlier", "command", "resolved", created: 1, resolved: 3, decision: "decline")
+        XCTAssertNil(try work.outcome(of: watched))
+        try request("r", "command", "resolved", created: 5, resolved: 20, decision: "accept")
+        try request("later", "command", "resolved", created: 30, resolved: 40, decision: "decline")
+        XCTAssertEqual(try work.outcome(of: watched), .approved)
+    }
+
+    func testAFinishedThreadIsHandledWhenItGoesOn() throws {
+        let work = T3Work(stateDirectory: dir.url)
+        let watched = CEONews.Watched(agent: "t3:sync", title: "Sync", since: parseISO("2026-12-28T10:00:10.000Z")!)
+        try execute("INSERT INTO orchestration_v2_projection_runs VALUES ('sync', '2026-12-28T10:00:05.000Z')")
+        XCTAssertNil(try work.outcome(of: watched))
+        try execute("INSERT INTO orchestration_v2_projection_runs VALUES ('sync', '2026-12-28T10:00:15.000Z')")
+        XCTAssertEqual(try work.outcome(of: watched), .handled)
+        try execute("DELETE FROM orchestration_v2_projection_runs; UPDATE orchestration_v2_projection_threads SET payload_json = '{\"settledAt\": \"now\"}'")
+        XCTAssertEqual(try work.outcome(of: watched), .handled)
     }
 }

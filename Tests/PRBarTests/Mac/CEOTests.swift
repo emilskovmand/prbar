@@ -94,7 +94,7 @@ final class CEOTests: XCTestCase {
         let dir = try TemporaryDirectory()
         let file = dir.url.appendingPathComponent("chat.json")
         let ceo = CEO(file: file)
-        ceo.receive("Approve the push in **Sync**.")
+        ceo.receive(news("Approve the push in **Sync**."))
         XCTAssertEqual(ceo.unreadCount, 1)
         XCTAssertEqual(ceo.latestUnread, "Approve the push in **Sync**.")
         XCTAssertEqual(ceo.chat.entries.last?.unprompted, true)
@@ -215,5 +215,49 @@ final class CEOTests: XCTestCase {
         let fromBrowser = NSItemProvider(item: png as NSData, typeIdentifier: "public.png")
         let images = await droppedImages([fromFinder, fromBrowser, NSItemProvider(object: "text" as NSString)])
         XCTAssertEqual(images, [png, png])
+    }
+
+    private let since = Date(timeIntervalSince1970: 1_798_000_000)
+
+    private func news(_ text: String, _ agent: String = "t3:a") -> CEONews {
+        CEONews(parts: [.init(text: text, about: [.init(agent: agent, title: "Sync", since: since)])])
+    }
+
+    private func settled(_ agent: String, _ outcome: CEONews.Outcome) -> CEONews.Watched {
+        .init(agent: agent, title: "Sync", since: since, outcome: outcome)
+    }
+
+    func testReadsOnePartPerAgent() {
+        let watched = ["a", "b", "c"].map { CEONews.Watched(agent: "t3:\($0)", title: "Thread \($0)", since: since) }
+        let marked = CEONews(answer: "Two things.\n[thread a]\nApprove the push.\n\n**[thread b]**\nBlue or green?\nSay which.", about: watched)
+        XCTAssertEqual(marked.parts.map(\.text), ["Two things.\n\nApprove the push.", "Blue or green?\nSay which."])
+        XCTAssertEqual(marked.parts.map { $0.about.map(\.agent) }, [["t3:a"], ["t3:b"]])
+        let named = CEONews(answer: "Answer Thread c.", about: watched)
+        XCTAssertEqual(named.parts.map { $0.about.map(\.agent) }, [["t3:c"]], "without a mark it's about the agent it names")
+        XCTAssertEqual(CEONews(answer: "Look at them.", about: watched).parts.map(\.about.count), [3])
+    }
+
+    func testAMessageIsHandledWhenAllOfItIs() {
+        let ceo = CEO(file: nil)
+        ceo.receive(CEONews(parts: news("Approve it.", "t3:a").parts + news("Blue or green?", "t3:b").parts))
+        ceo.apply([settled("t3:a", .approved)])
+        XCTAssertEqual(ceo.chat.entries.last?.news?.parts.map(\.outcome), [.approved, nil])
+        XCTAssertEqual(ceo.unreadCount, 1, "the other part still needs you")
+        ceo.apply([settled("t3:b", .answered)])
+        XCTAssertEqual(ceo.chat.entries.last?.news?.isHandled, true)
+        XCTAssertEqual(ceo.unreadCount, 0)
+        XCTAssertEqual(ceo.chat.entries.last?.content, .reply("Approve it.\n\nBlue or green?"), "the text stays")
+        XCTAssertEqual(ceo.chat.told?.count, 3, "the message, and that both parts were dealt with")
+    }
+
+    func testWhatWasDealtWithMeanwhileIsNotSent() {
+        let ceo = CEO(file: nil)
+        var both = CEONews(parts: news("Approve it.", "t3:a").parts + news("Blue or green?", "t3:b").parts)
+        both.parts[0].about[0].outcome = .approved
+        ceo.receive(both)
+        XCTAssertEqual(ceo.chat.entries.map(\.content), [.reply("Blue or green?")])
+        both.parts[1].about[0].outcome = .answered
+        ceo.receive(both)
+        XCTAssertEqual(ceo.chat.entries.count, 1)
     }
 }

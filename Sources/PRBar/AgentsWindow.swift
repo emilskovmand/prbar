@@ -398,7 +398,7 @@ private struct CEOChat: View {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(ceo.chat.entries) { entry in
                     if entry.unprompted == true, case .reply(let text) = entry.content {
-                        CEOMessage(text: text, at: entry.at, isNew: ceo.isUnread(entry), quote: quote)
+                        CEOMessage(news: entry.news ?? CEONews(parts: [.init(text: text, about: [])]), at: entry.at, isNew: ceo.isUnread(entry), quote: quote)
                     } else {
                         EntryView(entry: entry, quote: quote)
                     }
@@ -649,21 +649,27 @@ private struct ConnectionBox<Buttons: View>: View {
     }
 }
 
-/// Something the CEO wrote to you on its own. It stands out from its answers, so you see who began.
-private struct CEOMessage: View {
-    let text: String
+/// Something the CEO wrote to you on its own. It stands out from its answers, so you see who began, until
+/// everything in it has been dealt with.
+struct CEOMessage: View {
+    let news: CEONews
     let at: Date?
     let isNew: Bool
     let quote: (String) -> Void
 
+    private var handled: Bool { news.isHandled }
+    private var tint: Color { handled ? .secondary : CEO.color }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Image(systemName: "bubble.left.fill").font(.system(size: 11)).foregroundStyle(CEO.color)
-                Text("The CEO wrote to you").font(.system(size: 12, weight: .semibold)).foregroundStyle(CEO.color)
+                Image(systemName: "bubble.left.fill").font(.system(size: 11)).foregroundStyle(tint)
+                Text("The CEO wrote to you").font(.system(size: 12, weight: .semibold)).foregroundStyle(tint)
                 if let at { Text("\(relativeTime(at)) ago").font(.system(size: 11)).foregroundStyle(.secondary) }
                 Spacer(minLength: 0)
-                if isNew {
+                if handled, news.parts.count == 1, let outcome = news.parts[0].outcome {
+                    OutcomeLabel(outcome: outcome)
+                } else if isNew, !handled {
                     Text("New")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.white)
@@ -672,12 +678,30 @@ private struct CEOMessage: View {
                         .background(Capsule().fill(CEO.color))
                 }
             }
-            QuotableText(text: text, quote: quote)
+            ForEach(Array(news.parts.enumerated()), id: \.offset) { _, part in
+                VStack(alignment: .leading, spacing: 3) {
+                    if news.parts.count > 1, let outcome = part.outcome { OutcomeLabel(outcome: outcome) }
+                    QuotableText(text: part.text, quote: quote).opacity(part.outcome == nil ? 1 : 0.55)
+                }
+                .padding(.top, 2)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 11).fill(CEO.color.opacity(0.1)))
-        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(CEO.color.opacity(isNew ? 0.7 : 0.25)))
+        .background(RoundedRectangle(cornerRadius: 11).fill(handled ? Color.primary.opacity(0.04) : CEO.color.opacity(0.1)))
+        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(handled ? Color.primary.opacity(0.1) : CEO.color.opacity(isNew ? 0.7 : 0.25)))
+    }
+}
+
+/// How something the CEO wrote about was dealt with.
+private struct OutcomeLabel: View {
+    let outcome: CEONews.Outcome
+
+    var body: some View {
+        Label(outcome.label, systemImage: outcome == .denied ? "xmark.circle.fill" : "checkmark.circle.fill")
+            .font(.system(size: 11.5, weight: .semibold))
+            .labelStyle(.titleAndIcon)
+            .foregroundStyle(outcome == .denied ? Color.secondary : .green)
     }
 }
 

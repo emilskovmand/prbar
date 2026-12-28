@@ -67,7 +67,7 @@ enum CEOInstructions {
         - Stay quiet when an agent just finished and nothing waits on the user, when the user stopped it or is already talking to it, and about things you have told them before.
         - Say first what the user can do, then which thread it's about and what they need to know to decide. Put everything in one short message.
         - You can only read in those moments. Offer to do something, and do it when the user says so.
-        - What you wrote to the user on your own is given to you with their next message.
+        - What you wrote to the user on your own is given to you with their next message, also when it has been dealt with since. Don't bring up again what has been dealt with.
 
         ## What stays with the user
 
