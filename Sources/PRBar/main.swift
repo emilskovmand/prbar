@@ -42,7 +42,7 @@ func renderAgents(_ ceo: CEO, _ work: AgentWork, to path: String, appearance: NS
         .background(Color(nsColor: .windowBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.15)))
-    try render(view, to: path, size: NSSize(width: 1080, height: 700), appearance: appearance, settle: settle)
+    try render(view, to: path, size: NSSize(width: 1440, height: 900), appearance: appearance, settle: settle)
 }
 
 if let i = CommandLine.arguments.firstIndex(of: "--demo-screenshots"), i + 1 < CommandLine.arguments.count {

@@ -15,15 +15,18 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
     private var timer: Timer?
 
     private lazy var window: NSWindow = {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 720),
+        // Room for two agents side by side, on a screen that has it.
+        let screen = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
+        let size = NSSize(width: min(1440, screen.width - 40), height: min(960, screen.height - 60))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
         window.title = "Agents"
         window.isReleasedWhenClosed = false
         window.contentMinSize = NSSize(width: 720, height: 420)
         window.contentViewController = NSHostingController(rootView: AgentsView(store: store, work: work, ceo: ceo))
-        window.setContentSize(NSSize(width: 1080, height: 720))
+        window.setContentSize(size)
         window.center()
-        window.setFrameAutosaveName("agents")
+        window.setFrameAutosaveName("agentsWindow")
         window.delegate = self
         return window
     }()
@@ -105,14 +108,22 @@ struct AgentsView: View {
     }
 
     /// The agents in the order they need attention. One whose own turn is over but has a subagent
-    /// running still counts as working.
+    /// running still counts as working. Sessions a script started through the SDK are only counted.
     struct Groups {
         var needsYou: [Store.LinkedAgent] = []
         var working: [Store.LinkedAgent] = []
         var idle: [Store.LinkedAgent] = []
+        /// How many SDK sessions are running.
+        var sdkRunning = 0
+
+        var isEmpty: Bool { needsYou.isEmpty && working.isEmpty && idle.isEmpty }
 
         init(_ agents: [Store.LinkedAgent]) {
             for linked in agents {
+                if linked.agent.source == Agent.sdkSource {
+                    if linked.agent.state != .idle || linked.agent.runningSubagents > 0 { sdkRunning += 1 }
+                    continue
+                }
                 switch linked.agent.state {
                 case .needsYou: needsYou.append(linked)
                 case .working, .watching: working.append(linked)
@@ -127,7 +138,7 @@ struct AgentsView: View {
         let groups = Groups(store.agents)
         return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                if store.agents.isEmpty { EmptyLine(text: "No agents on this Mac right now") }
+                if groups.isEmpty { EmptyLine(text: "No agents on this Mac right now") }
                 cards("Needs you", groups.needsYou, .needsYou)
                 cards("Working", groups.working, .working)
                 cards("Idle", groups.idle, .idle)
@@ -135,16 +146,31 @@ struct AgentsView: View {
             .padding(16)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if groups.sdkRunning > 0 {
+                VStack(spacing: 0) {
+                    Divider()
+                    Text("\(groups.sdkRunning) SDK agent\(groups.sdkRunning == 1 ? "" : "s") running")
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 8)
+                        .help("Claude Code sessions a script started through the SDK")
+                }
+                .background(Color(nsColor: .windowBackgroundColor))
+            }
+        }
     }
 
-    private static let columns = [GridItem(.adaptive(minimum: 260), spacing: 14, alignment: .top)]
+    private static let columns = [GridItem(.adaptive(minimum: 430), spacing: 18, alignment: .top)]
 
     @ViewBuilder private func cards(_ title: String, _ agents: [Store.LinkedAgent], _ indicator: Indicator) -> some View {
         if !agents.isEmpty {
             let visible = agents.filter { !work.summary(of: $0.agent).isEmpty }
             VStack(alignment: .leading, spacing: 8) {
                 BoardHeader(title: title, count: agents.count, indicator: indicator)
-                LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 16) {
+                LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 24) {
                     ForEach(visible) { linked in
                         WorkCard(linked: linked, summary: work.summary(of: linked.agent),
                                  startedByCEO: ceo.chat.started.contains(linked.id)) { viewing = linked.id }

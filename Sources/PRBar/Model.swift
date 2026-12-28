@@ -64,6 +64,9 @@ enum AgentState: Int, Comparable {
 struct Agent: Equatable {
     enum Kind { case local, codex, t3, antigravity }
 
+    /// The `source` of a Claude Code session that a script started through the SDK.
+    static let sdkSource = "SDK"
+
     let id: String
     var kind: Kind
     var source: String         // shown in the panel: CLI, Desktop, VS Code, Codex, T3 Code, Antigravity

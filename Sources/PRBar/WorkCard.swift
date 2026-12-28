@@ -15,7 +15,6 @@ struct WorkCard: View {
             Button(action: view) {
                 preview
                     .frame(maxWidth: .infinity)
-                    .frame(height: 190)
                     .background(Color.primary.opacity(0.05))
                     .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(border, lineWidth: hovered ? 1.5 : 1))
@@ -28,8 +27,8 @@ struct WorkCard: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Circle().fill(Indicator(agent.state).color).frame(width: 7, height: 7).accessibilityHidden(true)
-                    Text(agent.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    Circle().fill(Indicator(agent.state).color).frame(width: 9, height: 9).accessibilityHidden(true)
+                    Text(agent.name).font(.system(size: 15, weight: .medium)).lineLimit(1)
                 }
                 AgentFacts(linked: linked, startedByCEO: startedByCEO)
                 AgentRequest(summary: summary).padding(.top, 2)
@@ -46,12 +45,13 @@ struct WorkCard: View {
 
     @ViewBuilder private var preview: some View {
         if let shot = summary.shots.first {
-            ShotImage(shot: shot, pixels: 800)
-                .padding(6)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ShotImage(shot: shot, pixels: 1600)
+                .padding(8)
+                .frame(maxWidth: .infinity)
+                .frame(height: 380)
                 .overlay(alignment: .bottomTrailing) {
                     Text("\(relativeTime(shot.at)) ago")
-                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(.regularMaterial, in: Capsule())
@@ -59,11 +59,12 @@ struct WorkCard: View {
                 }
         } else {
             Text(summary.latest.map(markdown) ?? "")
-                .font(.system(size: 12))
+                .font(.system(size: 14))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.leading)
-                .padding(12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .lineLimit(18)
+                .padding(16)
+                .frame(maxWidth: .infinity, minHeight: 130, alignment: .topLeading)
         }
     }
 }
@@ -78,7 +79,7 @@ private struct AgentFacts: View {
             Text(facts.joined(separator: " · ")).foregroundStyle(.secondary)
             ForEach(linked.pr.map(problemTags) ?? [], id: \.self) { TagLabel(tag: $0) }
         }
-        .font(.system(size: 11))
+        .font(.system(size: 12.5))
         .lineLimit(1)
     }
 
@@ -111,12 +112,12 @@ private struct AgentRequest: View {
                 ForEach(question.options, id: \.self) { Text("• \($0)").foregroundStyle(.secondary) }
             }
         }
-        .font(.system(size: 12))
+        .font(.system(size: 13.5))
         .fixedSize(horizontal: false, vertical: true)
     }
 }
 
-/// One agent's recent screenshots, large, with its last words.
+/// One agent's recent screenshots, large, with its last words. ← and → go through them.
 struct WorkViewer: View {
     let linked: Store.LinkedAgent
     let summary: T3Work.Summary
@@ -125,6 +126,14 @@ struct WorkViewer: View {
     @State private var picked: String?
 
     private var shot: T3Work.Shot? { summary.shots.first { $0.id == picked } ?? summary.shots.first }
+
+    /// The screenshot `step` places to the right of `picked` in the strip, stopping at the ends. Nil is the
+    /// newest, so going back to it follows new ones again.
+    static func move(from picked: String?, by step: Int, in shots: [T3Work.Shot]) -> String? {
+        let current = shots.firstIndex { $0.id == picked } ?? 0
+        let next = min(max(current + step, 0), max(shots.count - 1, 0))
+        return next == 0 ? nil : shots[next].id
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -156,29 +165,73 @@ struct WorkViewer: View {
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: .windowBackgroundColor))
+        .background(ArrowKeys { picked = Self.move(from: picked, by: $0, in: summary.shots) })
     }
 
     private var strip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(summary.shots) { candidate in
-                    let selected = candidate.id == shot?.id
-                    Button { picked = candidate.id } label: {
-                        ShotImage(shot: candidate, pixels: 240)
-                            .frame(width: 96, height: 64)
-                            .background(Color.primary.opacity(0.05))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                            .overlay(RoundedRectangle(cornerRadius: 6)
-                                .strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.1), lineWidth: selected ? 2 : 1))
-                    }
-                    .buttonStyle(.plain)
-                    .help("\(relativeTime(candidate.at)) ago")
-                    .accessibilityLabel("Screenshot from \(relativeTime(candidate.at)) ago")
-                    .accessibilityAddTraits(selected ? .isSelected : [])
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) { thumbnails }
+                .onChange(of: shot?.id) { _, id in
+                    if let id { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id) } }
                 }
+        }
+    }
+
+    private var thumbnails: some View {
+        HStack(spacing: 8) {
+            ForEach(summary.shots) { candidate in
+                let selected = candidate.id == shot?.id
+                Button { picked = candidate.id } label: {
+                    ShotImage(shot: candidate, pixels: 240)
+                        .frame(width: 96, height: 64)
+                        .background(Color.primary.opacity(0.05))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.1), lineWidth: selected ? 2 : 1))
+                }
+                .buttonStyle(.plain)
+                .help("\(relativeTime(candidate.at)) ago")
+                .accessibilityLabel("Screenshot from \(relativeTime(candidate.at)) ago")
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
     }
+}
+
+/// Calls `move` with -1 for ← and 1 for → while it's in a window. The keys stay with a text field you're
+/// typing in, so it takes the cursor out of the CEO's when it appears.
+private struct ArrowKeys: NSViewRepresentable {
+    let move: (Int) -> Void
+
+    final class KeyView: NSView {
+        var move: (Int) -> Void = { _ in }
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard let window else { return }
+            window.makeFirstResponder(nil)
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, event.window === self.window,
+                      event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]),
+                      (event.window?.firstResponder as? NSTextView)?.isEditable != true else { return event }
+                switch event.keyCode {
+                case 123: self.move(-1)
+                case 124: self.move(1)
+                default: return event
+                }
+                return nil
+            }
+        }
+
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+    }
+
+    func makeNSView(context: Context) -> KeyView { KeyView() }
+
+    func updateNSView(_ view: KeyView, context: Context) { view.move = move }
 }
 
 /// A screenshot fitted into the space it gets.

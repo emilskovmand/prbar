@@ -19,6 +19,27 @@ final class AgentsWindowTests: XCTestCase {
         XCTAssertEqual(groups.idle.map(\.id), ["done"])
     }
 
+    func testSDKSessionsAreOnlyCounted() {
+        func sdk(_ id: String, _ state: AgentState) -> Store.LinkedAgent {
+            var agent = makeAgent(id, state: state)
+            agent.source = "SDK"
+            return Store.LinkedAgent(agent: agent, pr: nil)
+        }
+        let groups = AgentsView.Groups([sdk("a", .working), sdk("b", .watching), sdk("c", .idle)])
+        XCTAssertTrue(groups.isEmpty)
+        XCTAssertEqual(groups.sdkRunning, 2)
+    }
+
+    func testArrowKeysGoThroughTheScreenshots() {
+        let shots = ["new", "older", "oldest"].map { T3Work.Shot(path: "/\($0).png", at: nil) }
+        XCTAssertEqual(WorkViewer.move(from: nil, by: 1, in: shots), shots[1].id)
+        XCTAssertEqual(WorkViewer.move(from: shots[1].id, by: 1, in: shots), shots[2].id)
+        XCTAssertEqual(WorkViewer.move(from: shots[2].id, by: 1, in: shots), shots[2].id)
+        XCTAssertNil(WorkViewer.move(from: shots[1].id, by: -1, in: shots), "back at the newest")
+        XCTAssertNil(WorkViewer.move(from: nil, by: -1, in: shots))
+        XCTAssertNil(WorkViewer.move(from: nil, by: 1, in: []))
+    }
+
     /// The CEO is a Claude Code session on this Mac too, but it has its own chat in the window.
     func testTheCEOIsNotListedAsAnAgent() {
         let store = Store(defaults: nil)

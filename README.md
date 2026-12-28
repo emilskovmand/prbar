@@ -51,7 +51,7 @@ The **Agents** button (⌘3) opens a window with what your agents are working on
   </picture>
 </p>
 
-**Work:** each agent in T3 Code is a card with the latest screenshot it took or looked at (from a simulator, a browser, a preview…), or its last message when it has none. Below it are its PR, its state and how many subagents it has running. Agents that need you come first, with the question they're asking. Click a card to see it large, together with the last 12 screenshots. Screenshots are read from where the agent saved them, so one that was deleted is gone here too. Agents outside T3 Code are listed without their work.
+**Work:** each agent in T3 Code is a card with the latest screenshot it took or looked at (from a simulator, a browser, a preview…), or its last message when it has none. Below it are its PR, its state and how many subagents it has running. Agents that need you come first, with the question they're asking. Click a card to see it large, together with the last 12 screenshots; ← and → go through them, and Esc closes it. Screenshots are read from where the agent saved them, so one that was deleted is gone here too. Agents outside T3 Code are listed without their work, and Claude Code sessions that a script started through the SDK are only counted, at the bottom.
 
 **CEO:** tell the CEO what you want done, and it reads, messages, starts and stops your threads in T3 Code. It's the only agent you talk to in PRBar. What it does to your agents is listed in the chat. It acts when you write to it, brings the agents' questions to you, and passes on your answers. It can't approve permission requests, and it can't reach agents outside T3 Code.
 
