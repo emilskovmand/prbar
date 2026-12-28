@@ -70,7 +70,7 @@ struct WorkCard: View {
                 }
         } else {
             // The card is a button, so the text doesn't take the click.
-            MessageText(text: summary.latest ?? "")
+            MessageText(text: summary.latest ?? "*No screenshot or message yet*")
                 .allowsHitTesting(false)
                 .padding(16)
                 .frame(maxWidth: .infinity, minHeight: 130, alignment: .topLeading)
@@ -184,15 +184,15 @@ struct WorkViewer: View {
                 Button("Close", action: close).keyboardShortcut(.cancelAction)
             }
             HStack(alignment: .top, spacing: 16) {
-            if let shot {
-                Button { ImageViewer.shared.show(URL(fileURLWithPath: shot.path), among: summary.shots.map { URL(fileURLWithPath: $0.path) }) } label: {
-                    ShotImage(shot: shot, pixels: 2400).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                if let shot {
+                    Button { ImageViewer.shared.show(URL(fileURLWithPath: shot.path), among: summary.shots.map { URL(fileURLWithPath: $0.path) }) } label: {
+                        ShotImage(shot: shot, pixels: 2400).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu { ImageMenu(file: URL(fileURLWithPath: shot.path)) }
+                    .help("See it larger")
                 }
-                .buttonStyle(.plain)
-                .contextMenu { ImageMenu(file: URL(fileURLWithPath: shot.path)) }
-                .help("See it larger")
-            }
-            if needsAnswer { requests.frame(maxWidth: shot == nil ? 520 : 340) }
+                if needsAnswer { requests.frame(maxWidth: shot == nil ? 520 : 340) }
             }
             .frame(maxHeight: shot == nil && !needsAnswer ? 0 : .infinity)
             if let latest = summary.latest {
@@ -218,22 +218,28 @@ struct WorkViewer: View {
 
     /// What the agent wants from you, next to its screenshot.
     private var requests: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                ForEach(asked) { QuestionPanel(set: $0, answers: answers) }
-                if summary.needsPermission {
-                    Text("It wants your permission for something, which you give in T3 Code.").font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
-                    Button("Open in T3 Code") { ChatOpener.open(linked.agent) }.buttonStyle(.borderedProminent)
-                } else if asked.isEmpty {
-                    Text("It waits for you in \(linked.agent.source). PRBar can only answer agents in T3 Code.").font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
-                    Button("Open Chat") { ChatOpener.open(linked.agent) }.buttonStyle(.borderedProminent)
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        ViewThatFits(in: .vertical) {
+            requestList
+            ScrollView { requestList }
         }
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Indicator.needsYou.color.opacity(0.6)))
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private var requestList: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(asked) { QuestionPanel(set: $0, answers: answers) }
+            if summary.needsPermission {
+                Text("It wants your permission for something, which you give in T3 Code.").font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+                Button("Open in T3 Code") { ChatOpener.open(linked.agent) }.buttonStyle(.borderedProminent)
+            } else if asked.isEmpty {
+                Text("It waits for you in \(linked.agent.source). PRBar can only answer agents in T3 Code.").font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+                Button("Open Chat") { ChatOpener.open(linked.agent) }.buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var strip: some View {

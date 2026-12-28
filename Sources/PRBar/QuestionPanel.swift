@@ -5,8 +5,8 @@ import SwiftUI
 struct QuestionPanel: View {
     let set: QuestionSet
     @ObservedObject var answers: Answers
-    /// Counts up to put the cursor in the text field.
-    @State private var focus = 0
+    /// Off where something around it already says that it's answered.
+    var showsOutcome = true
 
     private var draft: Answers.Draft { answers.draft(set) }
 
@@ -14,8 +14,10 @@ struct QuestionPanel: View {
         VStack(alignment: .leading, spacing: 8) {
             switch draft.status {
             case .sent, .answeredElsewhere:
-                Label(draft.status == .sent ? "Answered" : "Answered elsewhere", systemImage: "checkmark.circle.fill")
-                    .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.green)
+                if showsOutcome {
+                    Label(draft.status == .sent ? "Answered" : "Answered elsewhere", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.green)
+                }
                 summary(editable: false)
             case .sending:
                 summary(editable: false)

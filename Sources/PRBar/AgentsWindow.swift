@@ -716,22 +716,9 @@ struct CEOMessage: View {
                         .background(Capsule().fill(CEO.color))
                 }
             }
-            ForEach(Array(news.parts.enumerated()), id: \.offset) { _, part in
-                VStack(alignment: .leading, spacing: 3) {
-                    if news.parts.count > 1, let outcome = part.outcome { OutcomeLabel(outcome: outcome) }
-                    if !part.text.isEmpty { MessageText(text: part.text, quote: quote).opacity(part.outcome == nil ? 1 : 0.55) }
-                    if let set = part.questions, part.outcome == nil || answers.draft(set).status != .open {
-                        VStack(alignment: .leading, spacing: 6) {
-                            if news.parts.count > 1 { Text(set.title).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1) }
-                            QuestionPanel(set: set, answers: answers)
-                        }
-                        .padding(.top, 6)
-                    }
-                    if part.needsPermission == true, part.outcome == nil, let agent = part.about.first?.agent {
-                        Button("Open in T3 Code") { open(agent) }.controlSize(.small).padding(.top, 4)
-                    }
-                }
-                .padding(.top, 2)
+            ForEach(Array(news.parts.enumerated()), id: \.offset) { i, part in
+                if i > 0 { Divider().padding(.vertical, 5) }
+                PartView(part: part, isOnly: news.parts.count == 1, answers: answers, open: open, quote: quote)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -739,6 +726,36 @@ struct CEOMessage: View {
         .background(RoundedRectangle(cornerRadius: 11).fill(handled ? Color.primary.opacity(0.04) : CEO.color.opacity(0.1)))
         .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(handled ? Color.primary.opacity(0.1) : CEO.color.opacity(isNew ? 0.7 : 0.25)))
     }
+}
+
+/// What the CEO wrote about one agent, and what you can answer it.
+private struct PartView: View {
+    let part: CEONews.Part
+    let isOnly: Bool
+    @ObservedObject var answers: Answers
+    let open: (String) -> Void
+    let quote: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !isOnly || part.questions != nil, !titles.isEmpty {
+                HStack(spacing: 6) {
+                    Text(titles).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).lineLimit(1).help(titles)
+                    Spacer(minLength: 4)
+                    if !isOnly, let outcome = part.outcome { OutcomeLabel(outcome: outcome).fixedSize() }
+                }
+            }
+            if !part.text.isEmpty { MessageText(text: part.text, quote: quote).opacity(part.outcome == nil ? 1 : 0.55) }
+            if let set = part.questions, part.outcome == nil || answers.draft(set).status != .open {
+                QuestionPanel(set: set, answers: answers, showsOutcome: part.outcome == nil).padding(.top, 2)
+            }
+            if part.needsPermission == true, part.outcome == nil, let agent = part.about.first?.agent {
+                Button("Open in T3 Code") { open(agent) }.controlSize(.small).padding(.top, 2)
+            }
+        }
+    }
+
+    private var titles: String { part.about.map(\.title).joined(separator: ", ") }
 }
 
 /// How something the CEO wrote about was dealt with.

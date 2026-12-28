@@ -831,10 +831,12 @@ final class CEO: ObservableObject {
         for i in chat.entries.indices {
             for p in chat.entries[i].news?.parts.indices ?? 0..<0 where chat.entries[i].news?.parts[p].questions?.id == set.id {
                 chat.entries[i].news?.parts[p].given = given
-                watched += (chat.entries[i].news?.parts[p].about ?? []).map { about in
-                    var about = about
+                for w in chat.entries[i].news?.parts[p].about.indices ?? 0..<0 {
+                    guard var about = chat.entries[i].news?.parts[p].about[w] else { continue }
+                    // The agent goes on at once, which may have been noticed first, without knowing why.
+                    if about.outcome == .handled { chat.entries[i].news?.parts[p].about[w].outcome = .answered }
                     about.outcome = .answered
-                    return about
+                    watched.append(about)
                 }
             }
         }
