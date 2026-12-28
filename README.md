@@ -113,15 +113,22 @@ Requires macOS 15+, Xcode command line tools, and an authenticated `gh` CLI.
 
 When built this way, enable **Open at Login** from the gear menu in the panel to start it automatically. Don't mix this with a Homebrew install: whenever the Homebrew copy starts, it moves a source build in `~/Applications` to the Trash and replaces it with its Spotlight launcher.
 
-## Linux
+## Linux and Windows
 
-There is no panel or tray icon for Linux yet, only a command that prints what the panel would show, once: your PRs worked on from that machine, your review queue and the agents. It reads the same folders in your home folder as on the Mac. Windows isn't supported yet.
+There is no panel or tray icon for these yet, only a command that prints what the panel would show, once: your PRs worked on from that machine, your review queue and the agents. It reads the same folders in your home folder as on the Mac. On Windows, agents that run inside WSL aren't found, because their files are in WSL's own home folder.
 
-Requires Swift 6 or newer, SQLite's headers (`libsqlite3-dev` on Debian and Ubuntu, `sqlite-devel` on Fedora) and an authenticated `gh` CLI. It's tested on Ubuntu 22.04.
+Both need Swift 6 or newer and an authenticated `gh` CLI. Linux also needs SQLite's headers (`libsqlite3-dev` on Debian and Ubuntu, `sqlite-devel` on Fedora); Windows has its own SQLite. The tests run on Ubuntu 22.04 and Windows Server 2025.
 
 ```sh
-swift build -c release --static-swift-stdlib   # the result runs without Swift installed
+# Linux; the result runs without Swift installed
+swift build -c release --static-swift-stdlib
 .build/release/prbar --dump
+```
+
+```powershell
+# Windows
+swift build -c release
+.build\release\prbar.exe --dump
 ```
 
 ## Code layout
@@ -133,7 +140,7 @@ swift build -c release --static-swift-stdlib   # the result runs without Swift i
 | `Sources/PRBarCLI` | The `prbar` command for the other systems. Not built on macOS, where the app takes `--dump` itself. |
 | `Tests/PRBarTests` | The tests. Those in `Mac` need the app and run only on macOS. |
 
-To run the tests on Linux from a Mac with Docker:
+GitHub builds and tests every push on Windows (`.github/workflows/windows.yml`). To run the tests on Linux from a Mac with Docker:
 
 ```sh
 docker run --rm -v "$PWD":/src:ro swift:6.3-jammy bash -c '
