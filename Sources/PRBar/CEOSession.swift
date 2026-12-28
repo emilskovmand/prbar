@@ -30,6 +30,8 @@ final class CEOSession {
         var threadId: String?
         var title: String?
         var action: String?
+        var message: String?
+        var requestId: String?
     }
 
     private let process = Process()

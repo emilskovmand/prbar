@@ -30,9 +30,19 @@ struct WorkCard: View {
                 HStack(spacing: 6) {
                     Circle().fill(Indicator(agent.state).color).frame(width: 9, height: 9).accessibilityHidden(true)
                     Text(agent.name).font(.system(size: 15, weight: .medium)).lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let waiting = summary.waiting {
+                        Text(waiting)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Indicator.needsYou.color))
+                            .fixedSize()
+                    }
                 }
                 AgentFacts(linked: linked, startedByCEO: startedByCEO)
-                AgentRequest(summary: summary).padding(.top, 2)
+                AgentRequest(agent: agent, summary: summary).padding(.top, 2)
             }
             .padding(.horizontal, 2)
         }
@@ -108,22 +118,34 @@ private struct AgentFacts: View {
     }
 }
 
-/// What an agent is waiting for you to say. You answer through the CEO, or give a permission in T3 Code.
+extension T3Work.Summary {
+    /// "4 questions", for an agent that waits for you.
+    var waiting: String? {
+        let count = questions.reduce(0) { $0 + $1.questions.count }
+        if count > 0 { return "\(count) question\(count == 1 ? "" : "s")" }
+        return needsPermission ? "Permission" : nil
+    }
+}
+
+/// On a card: the first thing an agent asks, and how to answer it.
 private struct AgentRequest: View {
+    let agent: Agent
     let summary: T3Work.Summary
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            if summary.needsPermission {
-                Text("Wants your permission, which you give in T3 Code")
-            }
-            ForEach(Array(summary.questions.enumerated()), id: \.offset) { _, question in
-                Text(markdown(question.text))
-                ForEach(question.options, id: \.self) { Text("• \($0)").foregroundStyle(.secondary) }
-            }
+        if let question = summary.questions.first?.questions.first {
+            Text(markdown(question.text)).lineLimit(2).modifier(Request())
+        } else if summary.needsPermission {
+            Text("Wants your permission, which you give in T3 Code").modifier(Request())
+        } else if agent.state == .needsYou, agent.kind != .t3 {
+            Text("Waits for you in \(agent.source). It can't be answered from here.").modifier(Request())
         }
-        .font(.system(size: 13.5))
-        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private struct Request: ViewModifier {
+        func body(content: Content) -> some View {
+            content.font(.system(size: 13.5)).fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -131,11 +153,14 @@ private struct AgentRequest: View {
 struct WorkViewer: View {
     let linked: Store.LinkedAgent
     let summary: T3Work.Summary
+    @ObservedObject var answers: Answers
     /// Called with the screenshot in front of you, when it opens and whenever that changes.
     let showing: (T3Work.Shot?) -> Void
     let close: () -> Void
     /// The screenshot picked from the strip; the newest until then, also when a newer one comes in.
     @State private var picked: String?
+    /// The questions that were open since you opened this, so you see how the last one was answered.
+    @State private var asked: [QuestionSet] = []
 
     private var shot: T3Work.Shot? { summary.shots.first { $0.id == picked } ?? summary.shots.first }
 
@@ -158,7 +183,7 @@ struct WorkViewer: View {
                 Button("Open Chat") { ChatOpener.open(linked.agent) }.help(ChatOpener.destination(for: linked.agent))
                 Button("Close", action: close).keyboardShortcut(.cancelAction)
             }
-            AgentRequest(summary: summary)
+            HStack(alignment: .top, spacing: 16) {
             if let shot {
                 Button { ImageViewer.shared.show(URL(fileURLWithPath: shot.path), among: summary.shots.map { URL(fileURLWithPath: $0.path) }) } label: {
                     ShotImage(shot: shot, pixels: 2400).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
@@ -167,6 +192,9 @@ struct WorkViewer: View {
                 .contextMenu { ImageMenu(file: URL(fileURLWithPath: shot.path)) }
                 .help("See it larger")
             }
+            if needsAnswer { requests.frame(maxWidth: shot == nil ? 520 : 340) }
+            }
+            .frame(maxHeight: shot == nil && !needsAnswer ? 0 : .infinity)
             if let latest = summary.latest {
                 ScrollView {
                     MessageText(text: latest)
@@ -179,8 +207,33 @@ struct WorkViewer: View {
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: summary.questions, initial: true) { _, open in
+            asked = asked.filter { set in answers.draft(set).status != .open && !open.contains { $0.id == set.id } }.suffix(1) + open
+        }
         .onChange(of: shot, initial: true) { _, shot in showing(shot) }
         .background(ArrowKeys { picked = Self.move(from: picked, by: $0, in: summary.shots) })
+    }
+
+    private var needsAnswer: Bool { !asked.isEmpty || summary.needsPermission || linked.agent.state == .needsYou && linked.agent.kind != .t3 }
+
+    /// What the agent wants from you, next to its screenshot.
+    private var requests: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                ForEach(asked) { QuestionPanel(set: $0, answers: answers) }
+                if summary.needsPermission {
+                    Text("It wants your permission for something, which you give in T3 Code.").font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+                    Button("Open in T3 Code") { ChatOpener.open(linked.agent) }.buttonStyle(.borderedProminent)
+                } else if asked.isEmpty {
+                    Text("It waits for you in \(linked.agent.source). PRBar can only answer agents in T3 Code.").font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+                    Button("Open Chat") { ChatOpener.open(linked.agent) }.buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Indicator.needsYou.color.opacity(0.6)))
     }
 
     private var strip: some View {

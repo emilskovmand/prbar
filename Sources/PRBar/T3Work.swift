@@ -15,16 +15,11 @@ final class T3Work {
         var id: String { "\(path)@\(at?.timeIntervalSince1970 ?? 0)" }
     }
 
-    struct Question: Equatable {
-        let text: String
-        let options: [String]
-    }
-
     struct Summary: Equatable {
         /// Newest first.
         var shots: [Shot] = []
         var latest: String? = nil
-        var questions: [Question] = []
+        var questions: [QuestionSet] = []
         /// It wants permission for something, which only you can give, in T3 Code.
         var needsPermission = false
         /// What it or its subagents have open with you, by request id.
@@ -63,13 +58,7 @@ final class T3Work {
                 """, [id]) { $0.text(0) }.first ?? nil
             summary.requests = open.filter { $0.thread == id }.map(\.id)
             summary.needsPermission = open.contains { $0.thread == id && $0.kind != "user_input" }
-            summary.questions = try db.rows("""
-                SELECT json_extract(item.payload_json, '$.questions')
-                FROM orchestration_v2_projection_runtime_requests request
-                JOIN orchestration_v2_projection_turn_items item
-                  ON item.node_id = request.node_id AND item.type = 'user_input_request'
-                WHERE request.thread_id = ? AND request.status = 'pending' AND request.kind = 'user_input'
-                """, [id]) { $0.text(0) }.flatMap(Self.questions)
+            summary.questions = try open.filter { $0.thread == id && $0.kind == "user_input" }.compactMap { try questions(request: $0.id, agent: id, db) }
             summaries[id] = summary
         }
         return summaries
@@ -209,14 +198,44 @@ final class T3Work {
 
     // MARK: Questions
 
-    private static func questions(_ json: String?) -> [Question] {
+    /// What a request asks, or nil when it isn't there.
+    private func questions(request: String, agent: String, _ db: Database) throws -> QuestionSet? {
         struct Stored: Decodable {
-            struct Option: Decodable { let label: String }
+            struct Option: Decodable {
+                let label: String
+                let description: String?
+            }
+            let id: String?
             let question: String
             let options: [Option]?
+            let multiSelect: Bool?
         }
-        let stored = json.flatMap { try? JSONDecoder().decode([Stored].self, from: Data($0.utf8)) } ?? []
-        return stored.map { Question(text: $0.question, options: ($0.options ?? []).map(\.label)) }
+        let rows = try db.rows("""
+            SELECT request.thread_id, json_extract(item.payload_json, '$.questions'),
+                   (SELECT title FROM orchestration_v2_projection_threads thread WHERE thread.thread_id = ?2)
+            FROM orchestration_v2_projection_runtime_requests request
+            JOIN orchestration_v2_projection_turn_items item ON item.node_id = request.node_id AND item.type = 'user_input_request'
+            WHERE request.runtime_request_id = ?1
+            """, [request, agent]) { ($0.text(0), $0.text(1), $0.text(2)) }
+        guard let row = rows.first, let json = row.1, let stored = try? JSONDecoder().decode([Stored].self, from: Data(json.utf8)), !stored.isEmpty else { return nil }
+        return QuestionSet(id: request, threadID: row.0 ?? agent, title: row.2 ?? "", questions: stored.map { question in
+            .init(id: question.id ?? question.question, text: question.question,
+                  options: (question.options ?? []).map { .init(label: $0.label, description: $0.description) },
+                  allowsSeveral: question.multiSelect ?? false)
+        }, isRequest: true)
+    }
+
+    /// How a request was closed: nil while it's open, and no answers when it was cancelled.
+    func answers(to request: String) throws -> [String: QuestionAnswer]? {
+        let rows = try Database(database).rows("""
+            SELECT status, json_extract(payload_json, '$.answers') FROM orchestration_v2_projection_runtime_requests WHERE runtime_request_id = ?
+            """, [request]) { ($0.text(0), $0.text(1)) }
+        guard let row = rows.first, row.0 != "pending" else { return nil }
+        let stored = row.1.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
+        return stored.mapValues { value in
+            if let several = value as? [String] { return QuestionAnswer(picked: several) }
+            return QuestionAnswer(text: value as? String ?? "")
+        }
     }
 }
 

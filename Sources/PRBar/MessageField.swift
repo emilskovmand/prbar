@@ -7,7 +7,8 @@ import SwiftUI
 struct MessageField: NSViewRepresentable {
     @Binding var text: String
     /// Change it to put the cursor in the box.
-    let focus: Int
+    let focus: Int?
+    var label = "Message the CEO"
     let send: () -> Void
 
     static let maxLines = 8
@@ -56,7 +57,7 @@ struct MessageField: NSViewRepresentable {
         // Commands and code are written here too, where a curly quote breaks things.
         view.isAutomaticQuoteSubstitutionEnabled = false
         view.isAutomaticDashSubstitutionEnabled = false
-        view.setAccessibilityLabel("Message the CEO")
+        view.setAccessibilityLabel(label)
         return scroll
     }
 
@@ -67,7 +68,7 @@ struct MessageField: NSViewRepresentable {
             view.string = text
             view.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
         }
-        if context.coordinator.focus != focus {
+        if let focus, context.coordinator.focus != focus {
             context.coordinator.focus = focus
             // The view may not be in its window yet.
             DispatchQueue.main.async { view.window?.makeFirstResponder(view) }

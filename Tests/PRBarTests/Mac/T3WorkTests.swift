@@ -69,12 +69,18 @@ final class T3WorkTests: XCTestCase {
         try item(3, "user_input_request", second: 3, node: "answered", #"{"questions": [{"question": "Old?", "options": []}]}"#)
         try item(4, "user_input_request", second: 4, node: "open", #"{"questions": [{"question": "Which lock?", "options": [{"label": "Row"}, {"label": "Table"}]}]}"#)
         try execute("""
-            INSERT INTO orchestration_v2_projection_runtime_requests (thread_id, node_id, kind, status) VALUES
-                ('sync', 'answered', 'user_input', 'resolved'), ('sync', 'open', 'user_input', 'pending'), ('ceo', 'c', 'command', 'pending');
+            INSERT INTO orchestration_v2_projection_runtime_requests (thread_id, node_id, kind, status, runtime_request_id, payload_json) VALUES
+                ('sync', 'answered', 'user_input', 'resolved', 'r1', '{"answers": {"Old?": "Yes", "Both?": ["A", "B"]}}'),
+                ('sync', 'open', 'user_input', 'pending', 'r2', '{}'), ('ceo', 'c', 'command', 'pending', 'r3', '{}');
             """)
         let summaries = try T3Work(stateDirectory: dir.url).summaries(["sync", "ceo"])
         XCTAssertEqual(summaries["sync"]?.latest, "Found it")
-        XCTAssertEqual(summaries["sync"]?.questions, [T3Work.Question(text: "Which lock?", options: ["Row", "Table"])])
+        XCTAssertEqual(summaries["sync"]?.questions, [QuestionSet(id: "r2", threadID: "sync", title: "Fix the sync job", questions: [
+            .init(id: "Which lock?", text: "Which lock?", options: [.init(label: "Row"), .init(label: "Table")]),
+        ], isRequest: true)])
+        let work = T3Work(stateDirectory: dir.url)
+        XCTAssertNil(try work.answers(to: "r2"), "still open")
+        XCTAssertEqual(try work.answers(to: "r1"), ["Old?": QuestionAnswer(text: "Yes"), "Both?": QuestionAnswer(picked: ["A", "B"])])
         XCTAssertEqual(summaries["sync"]?.needsPermission, false)
         XCTAssertEqual(summaries["ceo"]?.needsPermission, true)
     }

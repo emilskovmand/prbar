@@ -12,6 +12,8 @@ final class AgentWork: ObservableObject {
     private let work = T3Work()
     private let queue = DispatchQueue(label: "prbar.work", qos: .userInitiated)
     private var refreshing = false
+    /// Told how requests that were open here have been closed.
+    var answers: Answers?
 
     init(summaries: [String: T3Work.Summary] = [:]) {
         self.summaries = summaries
@@ -26,12 +28,18 @@ final class AgentWork: ObservableObject {
         guard !refreshing else { return }
         refreshing = true
         let ids = agents.filter { $0.kind == .t3 && $0.id.hasPrefix("t3:") }.map { String($0.id.dropFirst(3)) }
+        let open = summaries.values.flatMap(\.questions).map(\.id)
         queue.async { [weak self, work] in
             let read = try? work.summaries(ids)
             let viewed = try? work.lastViewed()
+            // Questions that were open a moment ago: how they were answered.
+            let still = Set((read ?? [:]).values.flatMap(\.questions).map(\.id))
+            var closed: [String: [String: QuestionAnswer]] = [:]
+            if read != nil { for id in open where !still.contains(id) { if let answers = try? work.answers(to: id) { closed[id] = answers } } }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.refreshing = false
+                for (id, given) in closed { self.answers?.closed(id, with: given) }
                 if let viewed, viewed != self.lastViewed { self.lastViewed = viewed }
                 // T3's database can be busy for a moment; the last answer stays.
                 guard let read else { return }

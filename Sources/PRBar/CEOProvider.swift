@@ -75,6 +75,9 @@ enum CEOProvider: String, Codable, CaseIterable, Identifiable {
         /// A look at agents that stopped, to decide whether to write to you. It's a session of its own, so it
         /// doesn't fill up the chat, and it can only read.
         case look
+        /// Passes on what you answered in PRBar, with this one tool. It needs nothing of the chat, so it runs
+        /// next to it.
+        case passOn(tool: String)
     }
 
     private static let readingTools = ["t3_thread_list", "t3_thread_read", "t3_project_list"]
@@ -100,6 +103,9 @@ enum CEOProvider: String, Codable, CaseIterable, Identifiable {
             case .look:
                 return args + ["--allowedTools"] + Self.readingTools.map { "\(prefix)__\($0)" }
                     + ["--disallowedTools"] + Self.actingTools.map { "\(prefix)__\($0)" } + ["--no-session-persistence"]
+            case .passOn(let tool):
+                return args + ["--effort", "low", "--allowedTools", "\(prefix)__\(tool)"]
+                    + ["--disallowedTools"] + Self.actingTools.filter { $0 != tool }.map { "\(prefix)__\($0)" } + ["--no-session-persistence"]
             }
         case .codex:
             var args = ["codex", "exec"]
@@ -121,6 +127,9 @@ enum CEOProvider: String, Codable, CaseIterable, Identifiable {
             case .look:
                 once = ["--ephemeral"]
                 settings.append("mcp_servers.\(T3Connection.server).enabled_tools=[\(Self.readingTools.map { "\"\($0)\"" }.joined(separator: ","))]")
+            case .passOn(let tool):
+                once = ["--ephemeral"]
+                settings += ["mcp_servers.\(T3Connection.server).enabled_tools=[\"\(tool)\"]", "model_reasoning_effort=\"low\""]
             }
             return args + images.flatMap { ["--image", $0.path] } + once
                 + ["--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "-m", model]

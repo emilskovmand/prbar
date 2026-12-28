@@ -37,7 +37,10 @@ extension Demo {
         return try [
             "Apple Pay checkout": T3Work.Summary(
                 shots: shot("checkout", ago: 200, DemoScreen(title: "Checkout", rows: ["Card number", "Expiry date", "Name on card"], button: "Pay $48.00", phone: true)),
-                questions: [.init(text: "Should the Apple Pay button go above or below the card form?", options: ["Above", "Below"])]),
+                questions: [QuestionSet(id: "demo", threadID: "demo", title: "Apple Pay checkout", questions: [
+                    .init(id: "1", text: "Should the Apple Pay button go above or below the card form?",
+                          options: [.init(label: "Above (Recommended)", description: "Most people with a wallet use it."), .init(label: "Below")]),
+                ], isRequest: true)]),
             "Gift card balance API": T3Work.Summary(
                 shots: shot("gift-card", ago: 45, DemoScreen(title: "Gift card", rows: ["Balance: $25.00", "Expires in 11 months"], button: "Use on this order", phone: false))),
             "Export orders as CSV": T3Work.Summary(

@@ -43,6 +43,7 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
         self.store = store
         self.ceo = ceo
         super.init()
+        work.answers = ceo.answers
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.clickedOutside()
         }
@@ -204,7 +205,7 @@ struct AgentsView: View {
                 Divider()
                 board.overlay {
                     if let linked = store.agents.first(where: { $0.id == viewing }) {
-                        WorkViewer(linked: linked, summary: work.summary(of: linked.agent)) { shot in
+                        WorkViewer(linked: linked, summary: work.summary(of: linked.agent), answers: ceo.answers) { shot in
                                 ceo.openInPRBar = OpenChat(place: .prbar, agent: linked.id, title: linked.agent.name,
                                                            project: linked.agent.projectTitle, source: linked.agent.source,
                                                            shot: shot?.path, shotAt: shot?.at)
@@ -423,7 +424,8 @@ private struct CEOChat: View {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(ceo.chat.entries) { entry in
                     if entry.unprompted == true, case .reply(let text) = entry.content {
-                        CEOMessage(news: entry.news ?? CEONews(parts: [.init(text: text, about: [])]), at: entry.at, isNew: ceo.isUnread(entry), quote: quote)
+                        CEOMessage(news: entry.news ?? CEONews(parts: [.init(text: text, about: [])]), at: entry.at, isNew: ceo.isUnread(entry),
+                                   answers: ceo.answers, open: { ceo.open($0) }, quote: quote)
                     } else {
                         EntryView(entry: entry, quote: quote)
                     }
@@ -683,7 +685,15 @@ struct CEOMessage: View {
     let news: CEONews
     let at: Date?
     let isNew: Bool
+    @ObservedObject var answers: Answers
+    /// Opens an agent's chat, by the agent's id.
+    let open: (String) -> Void
     let quote: (String) -> Void
+
+    /// How many answers and other things it still needs from you.
+    private var left: Int {
+        news.parts.filter { $0.outcome == nil }.reduce(0) { $0 + ($1.questions.map(answers.left) ?? 1) }
+    }
 
     private var handled: Bool { news.isHandled }
     private var tint: Color { handled ? .secondary : CEO.color }
@@ -697,8 +707,8 @@ struct CEOMessage: View {
                 Spacer(minLength: 0)
                 if handled, news.parts.count == 1, let outcome = news.parts[0].outcome {
                     OutcomeLabel(outcome: outcome)
-                } else if isNew, !handled {
-                    Text("New")
+                } else if left > 1 || isNew && left > 0 {
+                    Text(left > 1 ? "\(left) left" : "New")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 6)
@@ -709,7 +719,17 @@ struct CEOMessage: View {
             ForEach(Array(news.parts.enumerated()), id: \.offset) { _, part in
                 VStack(alignment: .leading, spacing: 3) {
                     if news.parts.count > 1, let outcome = part.outcome { OutcomeLabel(outcome: outcome) }
-                    MessageText(text: part.text, quote: quote).opacity(part.outcome == nil ? 1 : 0.55)
+                    if !part.text.isEmpty { MessageText(text: part.text, quote: quote).opacity(part.outcome == nil ? 1 : 0.55) }
+                    if let set = part.questions, part.outcome == nil || answers.draft(set).status != .open {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if news.parts.count > 1 { Text(set.title).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1) }
+                            QuestionPanel(set: set, answers: answers)
+                        }
+                        .padding(.top, 6)
+                    }
+                    if part.needsPermission == true, part.outcome == nil, let agent = part.about.first?.agent {
+                        Button("Open in T3 Code") { open(agent) }.controlSize(.small).padding(.top, 4)
+                    }
                 }
                 .padding(.top, 2)
             }

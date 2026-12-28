@@ -31,6 +31,12 @@ struct CEONews: Codable, Equatable {
     struct Part: Codable, Equatable {
         let text: String
         var about: [Watched]
+        /// What you can answer right here.
+        var questions: QuestionSet? = nil
+        /// How you answered, by question id.
+        var given: [String: QuestionAnswer]? = nil
+        /// It wants a permission, which only you can give, in T3 Code.
+        var needsPermission: Bool? = nil
 
         /// Nil while any of its agents still needs you.
         var outcome: Outcome? {
@@ -45,18 +51,26 @@ struct CEONews: Codable, Equatable {
     var isHandled: Bool { !parts.isEmpty && parts.allSatisfy { $0.outcome != nil } }
     var text: String { parts.map(\.text).joined(separator: "\n\n") }
 
-    /// Reads the CEO's answer, where a line "[thread <id>]" starts the part about that thread.
-    init(answer: String, about watched: [Watched]) {
+    /// Reads the CEO's answer, where a line "[thread <id>]" starts the part about that thread, and lines with
+    /// "[question]" and "[option]" are what you can answer with a click. `asked` has the questions agents
+    /// asked with their question tool, by agent id; those are shown as they are.
+    init(answer: String, about watched: [Watched], asked: [String: QuestionSet] = [:], permissions: Set<String> = []) {
         var parts: [Part] = []
         var lines: [String] = []
+        var found: [QuestionSet.Question] = []
         var current: Watched?
         var opening = ""
         func close() {
             let text = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            let questions = found
             lines = []
-            guard !text.isEmpty else { return }
+            found = []
+            guard !text.isEmpty || !questions.isEmpty else { return }
             if let current {
-                parts.append(Part(text: opening + text, about: [current]))
+                let wrote = questions.isEmpty ? nil : QuestionSet(id: "asked-\(UUID().uuidString)", threadID: current.threadID, title: current.title,
+                                                                  questions: questions, isRequest: false)
+                parts.append(Part(text: (opening + text).trimmingCharacters(in: .whitespacesAndNewlines), about: [current],
+                                  questions: asked[current.agent] ?? wrote, needsPermission: permissions.contains(current.agent) ? true : nil))
                 opening = ""
             } else {
                 opening += text + "\n\n"
@@ -68,6 +82,11 @@ struct CEONews: Codable, Equatable {
                 close()
                 let id = marker.dropFirst("[thread ".count).dropLast()
                 current = watched.first { $0.threadID == id }
+            } else if let question = Self.value(of: "question", in: line) {
+                found.append(.init(id: "\(found.count)", text: question))
+            } else if let option = Self.value(of: "option", in: line), !found.isEmpty {
+                let split = option.components(separatedBy: " | ")
+                found[found.count - 1].options.append(.init(label: split[0], description: split.count > 1 ? split.dropFirst().joined(separator: " | ") : nil))
             } else {
                 lines.append(line)
             }
@@ -77,10 +96,19 @@ struct CEONews: Codable, Equatable {
             // Not marked: it's about the agents it names, or else about all of them.
             let named = watched.filter { opening.contains($0.title) }
             let rest = named.isEmpty ? watched : named
-            parts.append(Part(text: opening.trimmingCharacters(in: .whitespacesAndNewlines), about: rest))
+            let only = rest.count == 1 ? rest[0].agent : nil
+            parts.append(Part(text: opening.trimmingCharacters(in: .whitespacesAndNewlines), about: rest, questions: only.flatMap { asked[$0] },
+                              needsPermission: only.map(permissions.contains) == true ? true : nil))
         }
         self.parts = parts
     }
 
     init(parts: [Part]) { self.parts = parts }
+
+    private static func value(of mark: String, in line: String) -> String? {
+        let line = line.trimmingCharacters(in: CharacterSet(charactersIn: " *`-"))
+        guard line.lowercased().hasPrefix("[\(mark)]") else { return nil }
+        let value = line.dropFirst(mark.count + 2).trimmingCharacters(in: CharacterSet(charactersIn: " *"))
+        return value.isEmpty ? nil : value
+    }
 }

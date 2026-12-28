@@ -9,7 +9,7 @@ final class CEOTests: XCTestCase {
         XCTAssertEqual(events(#"{"type":"system","subtype":"init","mcp_servers":[{"name":"t3-code","status":"needs-auth"}]}"#), [.tools(status: "needs-auth")])
         XCTAssertEqual(events(#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":""},{"type":"text","text":"ok"}]}}"#), [.reply("ok")])
         XCTAssertEqual(events(#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__t3-code__t3_thread_send","input":{"threadId":"a","message":"hi"}}]}}"#),
-                       [.toolCall(id: "t1", name: "mcp__t3-code__t3_thread_send", input: .init(threadId: "a"))])
+                       [.toolCall(id: "t1", name: "mcp__t3-code__t3_thread_send", input: .init(threadId: "a", message: "hi"))])
         XCTAssertEqual(events(#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":[{"type":"text","text":"no"}]}]}}"#),
                        [.toolResult(id: "t1", failed: true, text: "no")])
         XCTAssertEqual(events(#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#), [.finished])
@@ -120,7 +120,7 @@ final class CEOTests: XCTestCase {
             let base = makeAgent(id, kind: .t3, state: .idle)
             return (id, Store.LinkedAgent(agent: base, pr: id == "t3:a" ? makePR(7) : nil))
         }
-        let summary = T3Work.Summary(latest: "Two ways to do it.", questions: [.init(text: "Which lock?", options: ["Row", "Table"])])
+        let summary = T3Work.Summary(latest: "Two ways to do it.", questions: [QuestionSet(id: "r", threadID: "a", title: "A", questions: [.init(id: "1", text: "Which lock?", options: [.init(label: "Row"), .init(label: "Table")])], isRequest: true)])
         let text = CEO.question(about: ["t3:a": .needsYou, "t3:b": .finished], Dictionary(uniqueKeysWithValues: agents), ["a": summary],
                                 chat: [.init(content: .you("Leave Sync alone"))])
         for part in ["(thread a), PR #7", "Asks the user: Which lock?", "Options: Row | Table", "Its last message: Two ways", "(thread b)", "Finished its turn.", "User: Leave Sync alone"] {
