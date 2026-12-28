@@ -10,7 +10,8 @@ final class PathTests: XCTestCase {
         #endif
         XCTAssertEqual(foldersUp(from: URL(fileURLWithPath: path)).map(\.lastPathComponent), ["app", "me", "Users"])
         #if os(Windows)
-        XCTAssertTrue(foldersUp(from: URL(fileURLWithPath: #"C:\"#)).isEmpty)
+        let drive = URL(fileURLWithPath: #"C:\"#)
+        XCTAssertEqual(foldersUp(from: drive).map(\.path), [], "\(drive.path), \(drive.standardizedFileURL.path)")
         #endif
         XCTAssertTrue(foldersUp(from: URL(fileURLWithPath: "/")).isEmpty)
     }

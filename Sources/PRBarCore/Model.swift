@@ -164,6 +164,10 @@ func gitCheckoutRoot(containing path: String) -> String? {
 
 /// `url` and the folders it is in, nearest first, without the root ("/", or "C:/" on Windows).
 func foldersUp(from url: URL) -> [URL] {
+    #if os(Windows)
+    // A URL drops the slash of "C:/", and standardizing "C:" gives the current folder on that drive.
+    if url.path.range(of: "^/?[A-Za-z]:/?$", options: .regularExpression) != nil { return [] }
+    #endif
     var folders: [URL] = []
     // By hand, because asking a URL for the folder above "C:/Users" doesn't give the drive.
     var path = Substring(url.standardizedFileURL.path)
