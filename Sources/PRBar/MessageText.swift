@@ -7,6 +7,13 @@ import SwiftUI
 struct MessageText: View {
     let text: String
     var quote: ((String) -> Void)? = nil
+    /// Badges follow how their threads are doing.
+    @ObservedObject private var threads = Threads.shared
+
+    init(text: String, quote: ((String) -> Void)? = nil) {
+        self.text = text
+        self.quote = quote
+    }
 
     var body: some View {
         let segments = Markdown.segments(text)
@@ -118,7 +125,21 @@ private struct SelectableText: NSViewRepresentable {
         var shown: NSAttributedString?
 
         var selectedText: String {
-            (string as NSString).substring(with: selectedRange()).replacingOccurrences(of: "\u{2028}", with: "\n")
+            textStorage.map { Badges.plain($0.attributedSubstring(from: selectedRange())) } ?? ""
+        }
+
+        /// The thread whose badge is at a point in the view.
+        func badge(at point: NSPoint) -> String? {
+            guard let layoutManager, let textContainer, let textStorage, textStorage.length > 0 else { return nil }
+            let glyph = layoutManager.glyphIndex(for: point, in: textContainer)
+            guard layoutManager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: textContainer).insetBy(dx: -2, dy: 0).contains(point) else { return nil }
+            return textStorage.attribute(.threadBadge, at: layoutManager.characterIndexForGlyph(at: glyph), effectiveRange: nil) as? String
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            // Returns when the mouse is let go, with what was selected.
+            super.mouseDown(with: event)
+            if selectedRange().length == 0, let id = badge(at: convert(event.locationInWindow, from: nil)) { Threads.shared.opening = id }
         }
 
         /// Selecting in another message, or writing, ends this selection.
@@ -177,7 +198,7 @@ private struct SelectableText: NSViewRepresentable {
 
     func makeNSView(context: Context) -> TextView {
         // The older text system measures its height right away, and lays out tables.
-        let storage = NSTextStorage(), layout = NSLayoutManager()
+        let storage = NSTextStorage(), layout = BadgeLayoutManager()
         let container = NSTextContainer(size: NSSize(width: 100, height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
         container.widthTracksTextView = true
@@ -197,6 +218,7 @@ private struct SelectableText: NSViewRepresentable {
     func updateNSView(_ view: TextView, context: Context) {
         context.coordinator.selection = $selection
         view.quote = quote
+        if text.length > 0 { view.needsDisplay = true }
         // Setting it again would drop the selection.
         guard view.textStorage?.isEqual(to: text) != true, view.shown !== text else { return }
         view.shown = text
@@ -211,8 +233,10 @@ private struct SelectableText: NSViewRepresentable {
     }
 }
 
-/// Opens a link from a chat; one to a T3 Code thread in T3 Code.
-func openChatLink(_ url: URL) { NSWorkspace.shared.open(T3Agents.desktopURL(for: url)) }
+/// Opens a link from a chat; one to a T3 Code thread opens its agent here.
+func openChatLink(_ url: URL) {
+    if let id = Threads.threadID(in: url) { Threads.shared.opening = id } else { NSWorkspace.shared.open(url) }
+}
 
 /// Text quoted from the chat, with a line beside it.
 struct QuoteView: View {

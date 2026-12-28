@@ -46,7 +46,11 @@ struct QuestionPanel: View {
     @ViewBuilder private func question(_ question: QuestionSet.Question) -> some View {
         let answer = draft.answers[question.id] ?? QuestionAnswer()
         HStack(alignment: .firstTextBaseline) {
-            Text(markdown(question.text)).font(.system(size: 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+            if Threads.hasLinks(question.text) {
+                MessageText(text: "**\(question.text)**")
+            } else {
+                Text(markdown(question.text)).font(.system(size: 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+            }
             Spacer(minLength: 6)
             if set.questions.count > 1 { steps }
         }
@@ -100,7 +104,7 @@ struct QuestionPanel: View {
             ForEach(Array(set.questions.enumerated()), id: \.offset) { i, question in
                 let answer = draft.answers[question.id] ?? QuestionAnswer()
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(markdown(question.text)).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(editable ? nil : 2)
+                    Text(markdown(Threads.withoutLinks(question.text))).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(editable ? nil : 2)
                     HStack(alignment: .firstTextBaseline) {
                         Text(answer.isEmpty ? "Not answered" : answer.shown).font(.system(size: 13, weight: .medium))
                             .foregroundStyle(answer.isEmpty ? .orange : .primary)
@@ -149,9 +153,9 @@ private struct OptionRow: View {
                 Image(systemName: several ? (picked ? "checkmark.square.fill" : "square") : (picked ? "largecircle.fill.circle" : "circle"))
                     .font(.system(size: 12)).foregroundStyle(picked ? CEO.color : .secondary)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(markdown(option.title)).font(.system(size: 13, weight: .medium))
+                    Text(markdown(Threads.withoutLinks(option.title))).font(.system(size: 13, weight: .medium))
                     if let description = option.description, !description.isEmpty {
-                        Text(markdown(description)).font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text(markdown(Threads.withoutLinks(description))).font(.system(size: 12)).foregroundStyle(.secondary)
                     }
                 }
                 .multilineTextAlignment(.leading)

@@ -697,7 +697,7 @@ final class CEO: ObservableObject {
             guard let linked = agents[id] else { return nil }
             let thread = String(id.dropFirst(3))
             let summary = summaries[thread]
-            var lines = ["- \"\(linked.agent.name)\" (thread \(thread))\(linked.pr.map { ", PR #\($0.number)" } ?? "")"]
+            var lines = ["- [\(linked.agent.name)](thread:\(thread))\(linked.pr.map { ", PR #\($0.number)" } ?? "")"]
             switch stop {
             case .finished: lines.append("  Finished its turn.")
             case .needsYou:

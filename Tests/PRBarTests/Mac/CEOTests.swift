@@ -123,7 +123,7 @@ final class CEOTests: XCTestCase {
         let summary = T3Work.Summary(latest: "Two ways to do it.", questions: [QuestionSet(id: "r", threadID: "a", title: "A", questions: [.init(id: "1", text: "Which lock?", options: [.init(label: "Row"), .init(label: "Table")])], isRequest: true)])
         let text = CEO.question(about: ["t3:a": .needsYou, "t3:b": .finished], Dictionary(uniqueKeysWithValues: agents), ["a": summary],
                                 chat: [.init(content: .you("Leave Sync alone"))])
-        for part in ["(thread a), PR #7", "Asks the user: Which lock?", "Options: Row | Table", "Its last message: Two ways", "(thread b)", "Finished its turn.", "User: Leave Sync alone"] {
+        for part in ["(thread:a), PR #7", "Asks the user: Which lock?", "Options: Row | Table", "Its last message: Two ways", "(thread:b)", "Finished its turn.", "User: Leave Sync alone"] {
             XCTAssertTrue(text.contains(part), part)
         }
     }

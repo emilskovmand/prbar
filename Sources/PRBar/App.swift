@@ -99,8 +99,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showUnread() {
         unread = AgentsWindowVisibility.shared.visible ? 0 : ceo.unreadCount
         let latest = unread == 0 ? nil : ceo.latestUnread
-        if navigator.fromCEO?.text != latest || (navigator.fromCEO?.count ?? 0) != unread {
-            navigator.fromCEO = latest.map { ($0, unread) }
+        if navigator.fromCEO?.text != latest.map(Threads.withoutLinks) || (navigator.fromCEO?.count ?? 0) != unread {
+            navigator.fromCEO = latest.map { (Threads.withoutLinks($0), unread) }
         }
         renderTitle()
     }

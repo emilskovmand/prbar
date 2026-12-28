@@ -195,8 +195,24 @@ struct AgentsView: View {
     @ObservedObject var store: Store
     @ObservedObject var work: AgentWork
     @ObservedObject var ceo: CEO
+    @ObservedObject private var threads = Threads.shared
     /// The agent whose work fills the window, by id.
     @State private var viewing: String?
+
+    init(store: Store, work: AgentWork, ceo: CEO) {
+        self.store = store
+        self.work = work
+        self.ceo = ceo
+    }
+
+    /// Opens a thread's agent here, or its chat in T3 Code when it isn't among the open ones any more.
+    private func open(_ thread: String) {
+        if store.agents.contains(where: { $0.id == "t3:\(thread)" }) {
+            viewing = "t3:\(thread)"
+        } else if let url = T3Agents.threadURL(threadID: thread) {
+            NSWorkspace.shared.open(url)
+        }
+    }
 
     var body: some View {
         GeometryReader { window in
@@ -212,13 +228,21 @@ struct AgentsView: View {
                             } close: {
                                 viewing = nil
                             }
-                            .onDisappear { ceo.closedInPRBar() }
+                            // A badge can go straight from one agent to another.
+                            .id(linked.id)
+                            .onDisappear { if ceo.openInPRBar?.agent == linked.id { ceo.closedInPRBar() } }
                     }
                 }
             }
         }
         .frame(minWidth: 720, minHeight: 420)
         .overlay { ImageOverlay(viewer: .shared) }
+        .onChange(of: store.agents, initial: true) { _, agents in threads.update(agents.map(\.agent)) }
+        .onChange(of: threads.opening) { _, id in
+            guard let id else { return }
+            threads.opening = nil
+            open(id)
+        }
         .onChange(of: work.lastViewed, initial: true) { _, viewed in ceo.openInT3 = viewed }
     }
 
@@ -738,9 +762,9 @@ private struct PartView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !isOnly || part.questions != nil, !titles.isEmpty {
+            if !isOnly || part.questions != nil, !part.about.isEmpty {
                 HStack(spacing: 6) {
-                    Text(titles).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).lineLimit(1).help(titles)
+                    ForEach(part.about, id: \.agent) { ThreadBadge(id: $0.threadID, title: $0.title) }
                     Spacer(minLength: 4)
                     if !isOnly, let outcome = part.outcome { OutcomeLabel(outcome: outcome).fixedSize() }
                 }
@@ -754,8 +778,6 @@ private struct PartView: View {
             }
         }
     }
-
-    private var titles: String { part.about.map(\.title).joined(separator: ", ") }
 }
 
 /// How something the CEO wrote about was dealt with.

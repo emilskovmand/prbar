@@ -8,6 +8,18 @@ enum Markdown {
         case code(String)
         case table(Table)
         case image(URL)
+
+        /// With thread names as badges.
+        fileprivate func with(_ threads: Threads) -> Segment {
+            switch self {
+            case .text(let text): return .text(Badges.applied(to: text, threads))
+            case .quote(let text): return .quote(Badges.applied(to: text, threads))
+            case .table(var table):
+                table.rows = table.rows.map { $0.map { Badges.applied(to: $0, threads) } }
+                return .table(table)
+            case .code, .image: return self
+            }
+        }
     }
 
     struct Table: Equatable {
@@ -29,10 +41,12 @@ enum Markdown {
         return cache
     }()
 
-    static func segments(_ text: String) -> [Segment] {
-        if let cached = cache.object(forKey: text as NSString) { return cached.segments }
-        let segments = parse(text)
-        cache.setObject(Cached(segments), forKey: text as NSString)
+    static func segments(_ text: String, threads: Threads = .shared) -> [Segment] {
+        // The threads there are decide what's a badge.
+        let key = "\(threads.version) \(text)" as NSString
+        if let cached = cache.object(forKey: key) { return cached.segments }
+        let segments = parse(text).map { $0.with(threads) }
+        cache.setObject(Cached(segments), forKey: key)
         return segments
     }
 
@@ -254,6 +268,7 @@ enum Markdown {
         var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
         if let paragraph { attributes[.paragraphStyle] = paragraph }
         if let link = run.link { attributes[.link] = link }
+        if intent.contains(.stronglyEmphasized) { attributes[.strongText] = true }
         if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         return NSAttributedString(string: content, attributes: attributes)
     }

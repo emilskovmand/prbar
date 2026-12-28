@@ -10,10 +10,10 @@ func makePR(_ number: Int, repo: String = "acme/shop", branch: String? = nil, dr
                 lastCommitAt: lastCommitAt, headSha: headSha)
 }
 
-func makeAgent(_ id: String = "a", kind: Agent.Kind = .local, state: AgentState = .idle, prRepo: String? = nil,
+func makeAgent(_ id: String = "a", name: String? = nil, kind: Agent.Kind = .local, state: AgentState = .idle, prRepo: String? = nil,
                prNumber: Int? = nil, branches: [String] = [], ticket: String? = nil, worktree: String? = nil,
                lastActivity: Date? = nil) -> Agent {
-    Agent(id: id, kind: kind, source: "CLI", name: id, state: state, detail: nil, lastActivity: lastActivity,
+    Agent(id: id, kind: kind, source: "CLI", name: name ?? id, state: state, detail: nil, lastActivity: lastActivity,
           prRepo: prRepo, prNumber: prNumber, branches: branches, ticket: ticket, openURL: nil, resumeCommand: nil,
           worktree: worktree)
 }

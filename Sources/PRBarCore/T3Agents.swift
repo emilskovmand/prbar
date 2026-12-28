@@ -289,6 +289,13 @@ package final class T3Agents {
         return URL(string: "t3code://threads" + url.path(percentEncoded: true)) ?? url
     }
 
+    /// The link to a thread of this Mac's T3 Code.
+    package static func threadURL(threadID: String) -> URL? {
+        let environment = (try? String(contentsOf: defaultStateDirectory.appendingPathComponent("environment-id"), encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return environment.flatMap { threadURL(environmentID: $0, threadID: threadID) }
+    }
+
     /// The same thread on T3's hosted app, which opens it in T3 Code or a browser; for Macs where
     /// nothing handles `t3code:` links, such as T3 running only as a web app.
     package static func hostedURL(for url: URL) -> URL? {
