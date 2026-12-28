@@ -1,4 +1,5 @@
 import AppKit
+import PRBarCore
 import UserNotifications
 
 let notificationsEnabledKey = "notify.enabled"

@@ -1,52 +1,58 @@
-import AppKit
-import ServiceManagement
+#if canImport(Combine)
+import Combine
+#endif
+import Foundation
 
 /// Polls every source, links agents to PRs, and publishes the result for the panel and menu bar title.
 /// Of your own PRs, only the ones worked on from this Mac are published.
-final class Store: ObservableObject {
-    struct Row: Identifiable, Equatable {
-        let pr: PullRequest
-        let agents: [Agent]
+package final class Store: ObservableObject {
+    package struct Row: Identifiable, Equatable {
+        package let pr: PullRequest
+        package let agents: [Agent]
         /// The most recently active chat on this PR, running or ended, for the "open chat" button.
-        let latestChat: Agent?
-        var id: String { pr.key }
+        package let latestChat: Agent?
+        package var id: String { pr.key }
     }
 
-    struct LinkedAgent: Identifiable, Equatable {
-        let agent: Agent
-        let pr: PullRequest?
-        var id: String { agent.id }
+    package struct LinkedAgent: Identifiable, Equatable {
+        package let agent: Agent
+        package let pr: PullRequest?
+        package var id: String { agent.id }
     }
 
     /// The counts shown in the menu bar, taken from exactly what the panel lists.
-    struct Counts: Equatable {
-        var needsYou = 0, ready = 0, drafts = 0, failing = 0
+    package struct Counts: Equatable {
+        package var needsYou = 0, ready = 0, drafts = 0, failing = 0
         /// Main agents working or watching, and every running subagent under any agent.
-        var agentsRunning = 0, subagentsRunning = 0
+        package var agentsRunning = 0, subagentsRunning = 0
     }
 
-    @Published private(set) var ready: [Row] = []
-    @Published private(set) var drafts: [Row] = []
+    @Published package private(set) var ready: [Row] = []
+    @Published package private(set) var drafts: [Row] = []
     /// Your PRs merged in the last few days, newest first.
-    @Published private(set) var merged: [Row] = []
-    @Published private(set) var agents: [LinkedAgent] = []
+    @Published package private(set) var merged: [Row] = []
+    @Published package private(set) var agents: [LinkedAgent] = []
     /// Agents waiting on you (a permission, question or approval), newest first: the "Your turn" section.
-    @Published private(set) var yourTurn: [LinkedAgent] = []
+    @Published package private(set) var yourTurn: [LinkedAgent] = []
     /// Other people's PRs waiting for your review, and ones you reviewed that got new commits since.
-    @Published private(set) var reviewRequested: [ReviewPR] = []
-    @Published private(set) var reviewUpdated: [ReviewPR] = []
-    @Published private(set) var counts = Counts()
-    @Published private(set) var githubError: String?
-    @Published private(set) var reviewError: String?
-    @Published private(set) var githubUpdated: Date?
+    @Published package private(set) var reviewRequested: [ReviewPR] = []
+    @Published package private(set) var reviewUpdated: [ReviewPR] = []
+    @Published package private(set) var counts = Counts()
+    @Published package private(set) var githubError: String?
+    @Published package private(set) var reviewError: String?
+    @Published package private(set) var githubUpdated: Date?
     /// The chats on this Mac have been read, so a PR that isn't listed really has none.
-    @Published private(set) var historyLoaded = false
+    @Published package private(set) var historyLoaded = false
     /// A refresh from the panel's button is running; it shows a spinner.
-    @Published private(set) var refreshing = false
-    @Published private(set) var openAtLogin = SMAppService.mainApp.status == .enabled
+    @Published package private(set) var refreshing = false
+
+    /// While set, polls go on but nothing is published; the last result follows when it's cleared.
+    package var paused = false {
+        didSet { if !paused, publishPending { publish() } }
+    }
 
     /// Called on the main thread after an update that changed what the panel shows.
-    var onChange: (() -> Void)?
+    package var onChange: (() -> Void)?
 
     /// All your PRs on GitHub, including ones from other computers, which aren't published.
     var prs: [PullRequest] = []
@@ -83,7 +89,6 @@ final class Store: ObservableObject {
     /// Sources still polling; a slow poll is skipped rather than queued behind itself.
     private var polling = Set<String>()
     private var refreshStarted = Date.distantPast
-    private var menuOpen = false
     private var publishPending = false
     private var lastRedraw = Date.distantPast
     /// The review queue changed since the last publish, which the notifier has to see.
@@ -96,25 +101,12 @@ final class Store: ObservableObject {
     private var githubDue = Date.distantPast
 
     /// Without `defaults`, nothing is remembered between launches.
-    init(defaults: UserDefaults? = .standard) {
+    package init(defaults: UserDefaults? = .standard) {
         self.defaults = defaults
         localPRs = Set(defaults?.stringArray(forKey: Self.localPRsKey) ?? [])
     }
 
-    func start() {
-        // SwiftUI updates an open Menu's items whenever the panel redraws, and that closes an open
-        // submenu (the gear menu's "Notify Me When"), so updates wait until the menu closes.
-        let center = NotificationCenter.default
-        // Only top-level menus count, so a submenu closing can't let updates through early.
-        center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] n in
-            guard (n.object as? NSMenu)?.supermenu == nil else { return }
-            self?.menuOpen = true
-        }
-        center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { [weak self] n in
-            guard let self, (n.object as? NSMenu)?.supermenu == nil else { return }
-            self.menuOpen = false
-            if self.publishPending { self.publish() }
-        }
+    package func start() {
         // Agents change by the second; PRs don't, and GitHub's API is rate limited.
         schedule(every: 1) { [weak self] in
             guard let self else { return }
@@ -127,19 +119,10 @@ final class Store: ObservableObject {
         schedule(every: 60) { [weak self] in self?.refreshHistory() }
     }
 
-    func refreshAll() {
+    package func refreshAll() {
         refreshing = true
         refreshStarted = Date()
         refreshLocal(); refreshGitHub(); refreshCodex(); refreshT3(); refreshAntigravity()
-    }
-
-    func setOpenAtLogin(_ on: Bool) {
-        do {
-            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-        } catch {
-            NSLog("PRBar: login item toggle failed: \(error)")
-        }
-        openAtLogin = SMAppService.mainApp.status == .enabled
     }
 
     private func schedule(every interval: TimeInterval, _ block: @escaping () -> Void) {
@@ -306,7 +289,7 @@ final class Store: ObservableObject {
     }
 
     func publish() {
-        guard !menuOpen else { publishPending = true; return }
+        guard !paused else { publishPending = true; return }
         publishPending = false
         let all = link()
         rememberLocalPRs(all.open + all.merged)
@@ -459,7 +442,7 @@ final class Store: ObservableObject {
     // MARK: Debugging
 
     /// Polls every source once, synchronously, and publishes the result.
-    func loadOnce() {
+    package func loadOnce() {
         localAgents = local.poll()
         codexAgents = codex.poll()
         let snapshot = t3.poll()
@@ -479,7 +462,7 @@ final class Store: ObservableObject {
     }
 
     /// Fills the panel with the made-up data in `Demo`, for the README screenshots.
-    func loadDemo() {
+    package func loadDemo() {
         defaults = nil  // made-up PRs must not replace the remembered ones
         prs = Demo.prs
         mergedPRs = Demo.merged
@@ -497,9 +480,10 @@ final class Store: ObservableObject {
     }
 
     /// `PRBar --dump`: poll every source once and print what the panel would show.
-    func dump() {
+    package func dump() {
         loadOnce()
         print("counts: \(counts)")
+        if let githubError { print("-- github: \(githubError)") }
         for row in ready + drafts {
             let pr = row.pr
             print("#\(pr.number) ci=\(pr.ci) review=\(pr.reviewDecision ?? "-") threads=\(pr.unresolvedThreads) \(pr.mergeable) draft=\(pr.isDraft) agents=\(row.agents.map { "\($0.state)" }) latest=\(row.latestChat.map { "[\($0.source)\($0.running ? " running" : "")] \($0.name) \(relativeTime($0.lastActivity))" } ?? "-")")
@@ -507,7 +491,7 @@ final class Store: ObservableObject {
         for row in merged {
             print("#\(row.pr.number) merged \(relativeTime(row.pr.mergedAt)) ago latest=\(row.latestChat.map { "[\($0.source)] \($0.name)" } ?? "-")")
         }
-        print("-- review: \(reviewError ?? "ok")")
+        print("-- review: \(githubError ?? reviewError ?? "ok")")
         for r in reviewRequested + reviewUpdated {
             print("  \(r.pr.repo)#\(r.pr.number) by \(r.pr.author) requested=\(relativeTime(r.requestedAt)) mine=\(r.myReview ?? "-") newCommits=\(r.hasNewCommits) \(r.pr.title)")
         }

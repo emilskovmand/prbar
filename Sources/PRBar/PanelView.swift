@@ -1,4 +1,5 @@
 import AppKit
+import PRBarCore
 import SwiftUI
 
 /// The panel shown from the menu bar icon. Clicking rows opens links in the background,
@@ -17,6 +18,7 @@ struct PanelView: View {
     @AppStorage(collapsedKey) private var collapsed = ""
     @AppStorage(keepPanelOpenKey) private var keepOpen = false
     @AppStorage(notificationsEnabledKey) private var notificationsOn = true
+    @StateObject private var loginItem = LoginItem()
     @State private var contentHeight: CGFloat = 0
 
     private let maxHeight: CGFloat = 600
@@ -174,7 +176,7 @@ struct PanelView: View {
                             NSPasteboard.general.setString("brew services start prbar", forType: .string)
                         }
                     } else {
-                        Toggle("Open at Login", isOn: Binding(get: { store.openAtLogin }, set: { store.setOpenAtLogin($0) }))
+                        Toggle("Open at Login", isOn: Binding(get: { loginItem.isOn }, set: { loginItem.set($0) }))
                     }
                     // Stays above other apps when you click them; the menu bar icon or Esc closes it.
                     Toggle("Keep Panel on Top", isOn: $keepOpen)

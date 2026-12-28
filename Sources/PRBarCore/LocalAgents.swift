@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import Foundation
+#endif
 
 /// Reads running Claude Code sessions from ~/.claude/sessions/<pid>.json and
 /// follows each session's transcript incrementally for PR links and context.
@@ -52,7 +56,7 @@ final class LocalAgents {
         for file in files where file.pathExtension == "json" {
             guard let data = try? Data(contentsOf: file),
                   let s = try? JSONDecoder().decode(SessionFile.self, from: data),
-                  isAlive(s.pid) else { continue }
+                  Processes.isAlive(s.pid) else { continue }
             // The job shows up as its own session, so these would only add a row that isn't a chat.
             if s.parkedJobId != nil || s.spare == true { continue }
             seen.insert(s.sessionId)
@@ -80,7 +84,7 @@ final class LocalAgents {
                 prRepo: t?.prRepo,
                 prNumber: t?.prNumber,
                 branches: branch.map { [$0] } ?? [],
-                ticket: ticketID(in: (cwd as NSString).lastPathComponent) ?? branch.flatMap(ticketID(in:)),
+                ticket: ticketID(in: folderName(cwd)) ?? branch.flatMap(ticketID(in:)),
                 openURL: nil,
                 resumeCommand: "cd \(shellQuote(cwd)) && claude --resume \(s.sessionId)",
                 cwd: cwd,
@@ -110,11 +114,12 @@ final class LocalAgents {
         }
     }
 
-    /// The session's terminal device and the outermost app among its ancestors (iTerm, Cursor, Claude…).
+    /// The session's terminal device and, on macOS, the outermost app among its ancestors (iTerm, Cursor, Claude…).
     private static func host(of pid: Int32) -> (tty: String?, app: URL?) {
         let tty = Processes.tty(of: pid)
-
         var app: URL?
+
+        #if os(macOS)
         var current = pid
         for _ in 0..<12 {
             guard let parent = Processes.parent(of: current), parent > 1 else { break }
@@ -128,11 +133,9 @@ final class LocalAgents {
             }
             current = parent
         }
-        return (tty, app)
-    }
+        #endif
 
-    private func isAlive(_ pid: Int32) -> Bool {
-        kill(pid, 0) == 0 || errno == EPERM
+        return (tty, app)
     }
 
     // MARK: Transcript tailing
@@ -291,8 +294,7 @@ final class LocalAgents {
                 .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["skillName"] as? String
             name = skill.map { "/" + $0 } ?? (m["name"] as? String) ?? Self.firstPrompt(in: log) ?? ""
         }
-        // "/code-review /Users/me/development/app" → "/code-review app"; the folder is all that tells them apart.
-        name = name.replacingOccurrences(of: #"(?:~|/Users/[^/\s]+)(?:/[^/\s`]+)*/([^/\s`]+)/?"#, with: "$1", options: .regularExpression)
+        name = Self.shorteningPaths(name)
         var file = SubagentFile(parentID: m["parentAgentId"] as? String,
                                 name: name.isEmpty ? (agentType ?? "Subagent") : name,
                                 type: agentType == "general-purpose" ? nil : agentType,
@@ -305,6 +307,16 @@ final class LocalAgents {
             file.inShell = file.inTool && (last.contains(#""name":"Bash""#) || last.contains(#""name":"Monitor""#))
         }
         return file
+    }
+
+    /// "/code-review /Users/me/development/app" → "/code-review app"; the folder is all that tells them apart.
+    static func shorteningPaths(_ name: String) -> String {
+        let unix = #"(?:~|/(?:Users|home)/[^/\s]+)(?:/[^/\s`]+)*/([^/\s`]+)/?"#
+        let windows = #"\b[A-Za-z]:[\\/]Users[\\/][^\\/\s]+(?:[\\/][^\\/\s`]+)*[\\/]([^\\/\s`]+)[\\/]?"#
+        // Windows first: the Unix pattern also matches the rest of "C:/Users/me/app".
+        return [windows, unix].reduce(name) {
+            $0.replacingOccurrences(of: $1, with: "$1", options: .regularExpression)
+        }
     }
 
     /// The end of the transcript's last complete line; enough for the fields that close a message.

@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import PRBar
+@testable import PRBarCore
 
 final class PanelTests: XCTestCase {
     func testArrowKeysMoveAndStopAtTheEnds() {
@@ -28,6 +29,11 @@ final class PanelTests: XCTestCase {
         XCTAssertNil(command(15, "r", .command), "⌘R stays with the refresh button")
         XCTAssertNil(command(125, nil, .shift))
         XCTAssertNil(command(18, "1"))
+    }
+
+    func testDestinationOfAChatT3Runs() {
+        let url = URL(string: "t3code://threads/e/t")!
+        XCTAssertEqual(ChatOpener.destination(for: makeAgent().hostedByT3(at: url)), "Opens in T3 Code")
     }
 
     func testMostActionableTagsComeFirst() {

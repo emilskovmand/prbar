@@ -1,4 +1,5 @@
 import AppKit
+import PRBarCore
 
 /// Which chat you're looking at: the tty of the current tab in iTerm2 or Terminal, matched against
 /// the tty of each running Claude Code session. Other apps can't tell which chat is open, so

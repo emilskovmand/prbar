@@ -1,0 +1,45 @@
+# Builds and tests the shared code and the `prbar` command on Windows, which can't be done from a Mac.
+name: Windows
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      SWIFT_VERSION: 6.3.3
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Swift
+        shell: pwsh
+        run: |
+          $release = "swift-$env:SWIFT_VERSION-RELEASE"
+          $url = "https://download.swift.org/swift-$env:SWIFT_VERSION-release/windows10/$release/$release-windows10.exe"
+          $installer = "$env:RUNNER_TEMP\swift.exe"
+          curl.exe --fail --silent --show-error --location --output $installer $url
+          if ($LASTEXITCODE -ne 0) { throw "downloading Swift failed" }
+          $signature = Get-AuthenticodeSignature $installer
+          if ($signature.Status -ne 'Valid') { throw "the Swift installer's signature is $($signature.Status)" }
+          $setup = Start-Process $installer -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+          if ($setup.ExitCode -notin 0, 3010) { throw "installing Swift failed: $($setup.ExitCode)" }
+          # The installer changes the settings new sessions start with; later steps need them now.
+          foreach ($scope in 'Machine', 'User') {
+            $path = [Environment]::GetEnvironmentVariable('Path', $scope)
+            $path -split ';' | Where-Object { $_ -match 'Swift' } | Add-Content $env:GITHUB_PATH
+            $sdk = [Environment]::GetEnvironmentVariable('SDKROOT', $scope)
+            if ($sdk) { "SDKROOT=$sdk" | Add-Content $env:GITHUB_ENV }
+          }
+
+      - run: swift --version
+      - run: swift build
+      - run: swift test
+
+      # Without a login there are no PRs, but every source is read once.
+      - run: swift run prbar --dump

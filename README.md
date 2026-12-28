@@ -113,6 +113,34 @@ Requires macOS 15+, Xcode command line tools, and an authenticated `gh` CLI.
 
 When built this way, enable **Open at Login** from the gear menu in the panel to start it automatically. Don't mix this with a Homebrew install: whenever the Homebrew copy starts, it moves a source build in `~/Applications` to the Trash and replaces it with its Spotlight launcher.
 
+## Linux
+
+There is no panel or tray icon for Linux yet, only a command that prints what the panel would show, once: your PRs worked on from that machine, your review queue and the agents. It reads the same folders in your home folder as on the Mac. Windows isn't supported yet.
+
+Requires Swift 6 or newer, SQLite's headers (`libsqlite3-dev` on Debian and Ubuntu, `sqlite-devel` on Fedora) and an authenticated `gh` CLI. It's tested on Ubuntu 22.04.
+
+```sh
+swift build -c release --static-swift-stdlib   # the result runs without Swift installed
+.build/release/prbar --dump
+```
+
+## Code layout
+
+| Folder | What |
+| --- | --- |
+| `Sources/PRBarCore` | Reads GitHub and the agents' files, links them, and holds what the panel shows. Also built for Linux and Windows, so nothing here may need AppKit or SwiftUI outside `#if os(macOS)`. |
+| `Sources/PRBar` | The macOS menu bar app. Built only on macOS. |
+| `Sources/PRBarCLI` | The `prbar` command for the other systems. Not built on macOS, where the app takes `--dump` itself. |
+| `Tests/PRBarTests` | The tests. Those in `Mac` need the app and run only on macOS. |
+
+To run the tests on Linux from a Mac with Docker:
+
+```sh
+docker run --rm -v "$PWD":/src:ro swift:6.3-jammy bash -c '
+  apt-get update -qq && apt-get install -y -qq libsqlite3-dev rsync >/dev/null &&
+  rsync -a --exclude .build --exclude .git /src/ /work/ && cd /work && swift test'
+```
+
 ## Releasing
 
 Homebrew installs a tagged release, so changes on `main` reach brew users only after a new tag and a formula update:
@@ -138,4 +166,4 @@ swift test                                              # the unit tests
 swift build -c release && .build/release/PRBar --dump
 ```
 
-This polls every source once and prints what the panel would show. `PRBar --snapshot out.png` renders the panel to an image. `PRBar --demo-screenshots docs -AppleLocale en_US` renders the README screenshots (every tab, dark and light, with English dates) from the made-up PRs in `Sources/PRBar/Demo.swift`.
+This polls every source once and prints what the panel would show. `PRBar --snapshot out.png` renders the panel to an image. `PRBar --demo-screenshots docs -AppleLocale en_US` renders the README screenshots (every tab, dark and light, with English dates) from the made-up PRs in `Sources/PRBarCore/Demo.swift`.

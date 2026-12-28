@@ -1,5 +1,5 @@
 import Foundation
-@testable import PRBar
+@testable import PRBarCore
 
 func makePR(_ number: Int, repo: String = "acme/shop", branch: String? = nil, draft: Bool = false,
             review: String? = nil, mergeable: String = "MERGEABLE", threads: Int = 0, passed: Int = 1,

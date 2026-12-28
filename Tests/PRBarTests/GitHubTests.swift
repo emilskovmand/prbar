@@ -1,5 +1,5 @@
 import XCTest
-@testable import PRBar
+@testable import PRBarCore
 
 final class GitHubTests: XCTestCase {
     private func review(_ pr: PullRequest, requested: Date? = nil, reviewedAt: Date? = nil, commit: String? = nil) -> ReviewPR {
@@ -66,7 +66,7 @@ final class GitHubTests: XCTestCase {
 
     func testErrorsSayWhatToDo() {
         XCTAssertEqual(GitHub.describe(Shell.Failure(description: "env: gh: No such file or directory", status: 127)),
-                       "gh isn't installed. Install it with `brew install gh`.")
+                       "gh isn't installed. \(GitHub.installHint)")
         XCTAssertEqual(GitHub.describe(Shell.Failure(description: "To get started with GitHub CLI, please run:  gh auth login", status: 4)),
                        "gh isn't logged in. Run `gh auth login`.")
         XCTAssertEqual(GitHub.describe(Shell.Failure(description: "error connecting to api.github.com", status: 1)),

@@ -1,3 +1,4 @@
+import PRBarCore
 import SwiftUI
 
 /// The Diagram tab: every agent as a card, with the subagents it started branching off below it,

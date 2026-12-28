@@ -1,5 +1,5 @@
 import XCTest
-@testable import PRBar
+@testable import PRBarCore
 
 final class LineReaderTests: XCTestCase {
     private func append(_ text: String, to url: URL) throws {

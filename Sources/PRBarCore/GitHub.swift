@@ -106,12 +106,20 @@ enum GitHub {
         )
     }
 
+    #if os(macOS)
+    static let installHint = "Install it with `brew install gh`."
+    #elseif os(Windows)
+    static let installHint = "Install it with `winget install --id GitHub.cli`."
+    #else
+    static let installHint = "See https://cli.github.com for how to install it."
+    #endif
+
     /// A short, fixable message for the panel instead of `gh`'s raw output.
     static func describe(_ error: Error) -> String {
         let text = "\(error)"
         let lower = text.lowercased()
         if (error as? Shell.Failure)?.status == 127 || (lower.contains("no such file or directory") && lower.contains("gh")) {
-            return "gh isn't installed. Install it with `brew install gh`."
+            return "gh isn't installed. \(installHint)"
         }
         if lower.contains("gh auth login") || lower.contains("not logged into") || lower.contains("http 401") || lower.contains("bad credentials") {
             return "gh isn't logged in. Run `gh auth login`."

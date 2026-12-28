@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(SQLite3)
 import SQLite3
+#else
+import CSQLite
+#endif
 
 /// Reads Codex (CLI and desktop app) threads from ~/.codex/state_*.sqlite and works out each
 /// thread's state from the task events at the end of its rollout log.
@@ -37,7 +41,7 @@ final class CodexAgents {
                 prRepo: nil,
                 prNumber: nil,
                 branches: t.branch.map { [$0] } ?? [],
-                ticket: ticketID(in: (t.cwd as NSString).lastPathComponent) ?? t.branch.flatMap(ticketID(in:)),
+                ticket: ticketID(in: folderName(t.cwd)) ?? t.branch.flatMap(ticketID(in:)),
                 // Opens the thread in the Codex app (part of ChatGPT.app).
                 openURL: URL(string: "codex://threads/\(t.id)"),
                 resumeCommand: "cd \(shellQuote(t.cwd)) && codex resume \(t.id)",
@@ -57,7 +61,7 @@ final class CodexAgents {
                 lastActivity: t.updated, prRepo: nil, prNumber: nil,
                 // Not the branch: it's whatever the checkout had then, not necessarily what the thread worked on.
                 branches: [],
-                ticket: ticketID(in: (t.cwd as NSString).lastPathComponent) ?? ticketID(in: t.title),
+                ticket: ticketID(in: folderName(t.cwd)) ?? ticketID(in: t.title),
                 openURL: URL(string: "codex://threads/\(t.id)"),
                 resumeCommand: nil, running: false, cwd: t.cwd, worktree: worktreeName(containing: t.cwd)
             )

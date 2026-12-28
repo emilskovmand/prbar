@@ -1,4 +1,5 @@
 import AppKit
+import PRBarCore
 
 /// Checks GitHub for a newer release tag and, for Homebrew installs, upgrades and restarts PRBar.
 final class Updater: ObservableObject {

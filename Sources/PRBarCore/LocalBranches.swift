@@ -56,8 +56,7 @@ enum LocalBranches {
     /// The `.git` folder that holds the branches of the checkout `path` is in; a worktree shares its main
     /// checkout's.
     private static func gitDirectory(containing path: String) -> URL? {
-        var dir = URL(fileURLWithPath: path).standardizedFileURL
-        while dir.path != "/" {
+        for dir in foldersUp(from: URL(fileURLWithPath: path)) {
             let git = dir.appendingPathComponent(".git")
             var isDir: ObjCBool = false
             if FileManager.default.fileExists(atPath: git.path, isDirectory: &isDir) {
@@ -66,7 +65,6 @@ enum LocalBranches {
                       let end = link.range(of: "/worktrees/", options: .backwards) else { return nil }
                 return URL(fileURLWithPath: String(link[..<end.lowerBound].dropFirst("gitdir: ".count)))
             }
-            dir.deleteLastPathComponent()
         }
         return nil
     }

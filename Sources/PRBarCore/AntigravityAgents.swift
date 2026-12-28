@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(SQLite3)
 import SQLite3
+#else
+import CSQLite
+#endif
 
 /// Reads Antigravity conversations, read-only: titles, folders and run status from
 /// ~/.gemini/antigravity/conversation_summaries.db, from each conversation's own database whether a
@@ -73,7 +77,7 @@ final class AntigravityAgents {
             detail: c.preview.isEmpty || c.preview == c.title ? nil : oneLine(c.preview),
             lastActivity: c.updated, prRepo: pr?.repo, prNumber: pr?.number,
             branches: [pr?.head, branch].compactMap { $0 },
-            ticket: cwd.flatMap { ticketID(in: ($0 as NSString).lastPathComponent) } ?? branch.flatMap(ticketID(in:))
+            ticket: cwd.flatMap { ticketID(in: folderName($0)) } ?? branch.flatMap(ticketID(in:))
                 ?? pr.flatMap { ticketID(in: $0.head) } ?? ticketID(in: c.title),
             openURL: nil, resumeCommand: nil, running: live && state != .idle, cwd: cwd, worktree: worktree
         )
@@ -256,6 +260,10 @@ final class AntigravityAgents {
     private func firstFolder(in text: String) -> String? {
         guard let r = text.range(of: #"file://[^"\s,\]]+"#, options: .regularExpression),
               let url = URL(string: String(text[r])), url.isFileURL, !url.path.isEmpty else { return nil }
+        #if os(Windows)
+        // "file:///c%3A/Users/me/app" can come out as "/c:/Users/me/app".
+        if url.path.range(of: "^/[A-Za-z]:", options: .regularExpression) != nil { return String(url.path.dropFirst()) }
+        #endif
         return url.path
     }
 
@@ -279,8 +287,7 @@ final class AntigravityAgents {
 
     /// The branch checked out in the git checkout `path` is in, read from its HEAD.
     private func checkedOutBranch(in path: String) -> String? {
-        var dir = URL(fileURLWithPath: path).standardizedFileURL
-        while dir.path != "/" {
+        for dir in foldersUp(from: URL(fileURLWithPath: path)) {
             let git = dir.appendingPathComponent(".git")
             var isDir: ObjCBool = false
             if FileManager.default.fileExists(atPath: git.path, isDirectory: &isDir) {
@@ -297,7 +304,6 @@ final class AntigravityAgents {
                 let ref = head.trimmingCharacters(in: .whitespacesAndNewlines)
                 return ref.hasPrefix("ref: refs/heads/") ? String(ref.dropFirst("ref: refs/heads/".count)) : nil
             }
-            dir.deleteLastPathComponent()
         }
         return nil
     }
@@ -313,7 +319,7 @@ final class AntigravityAgents {
                   let data = try? Data(contentsOf: file),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let pid = (json["pid"] as? NSNumber)?.int32Value, pid > 0 else { return false }
-            return kill(pid, 0) == 0 || errno == EPERM
+            return Processes.isAlive(pid)
         }
     }
 }

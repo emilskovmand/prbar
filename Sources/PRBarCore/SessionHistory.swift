@@ -112,7 +112,7 @@ final class SessionHistory {
             prNumber: summary.prNumber,
             // Not the branch: in a shared checkout it's whatever was checked out, not what the session worked on.
             branches: [],
-            ticket: ticketID(in: (cwd as NSString).lastPathComponent) ?? title.flatMap(ticketID(in:)),
+            ticket: ticketID(in: folderName(cwd)) ?? title.flatMap(ticketID(in:)),
             openURL: nil,
             resumeCommand: "cd \(shellQuote(cwd)) && claude --resume \(sessionId)",
             running: false,

@@ -1,5 +1,5 @@
 import XCTest
-@testable import PRBar
+@testable import PRBarCore
 
 final class LocalBranchesTests: XCTestCase {
     private let created = "0 1 you <you@example.com> 1766000000 +0100\tbranch: Created from"

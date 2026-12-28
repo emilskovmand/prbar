@@ -1,5 +1,5 @@
 import XCTest
-@testable import PRBar
+@testable import PRBarCore
 
 final class StoreTests: XCTestCase {
     func testSessionsT3RunsOpenInT3() {

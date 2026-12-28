@@ -1,7 +1,11 @@
 import Foundation
+#if canImport(SQLite3)
 import SQLite3
+#else
+import CSQLite
+#endif
 
-final class T3Agents {
+package final class T3Agents {
     struct Chat {
         let agent: Agent
         let listed: Bool
@@ -43,6 +47,7 @@ final class T3Agents {
 
     private func chats(_ db: OpaquePointer?, environmentID: String) -> [Chat] {
 
+        // strftime, because Ubuntu 22.04's SQLite (3.37) is older than unixepoch().
         let sql = """
             SELECT thread.thread_id, thread.title, thread.updated_at, project.workspace_root,
                    json_extract(thread.payload_json, '$.worktreePath'),
@@ -71,7 +76,7 @@ final class T3Agents {
               AND json_extract(thread.payload_json, '$.lineage.sideChat') IS NOT 1
               AND ((json_extract(thread.payload_json, '$.settledAt') IS NULL
                     AND json_extract(thread.payload_json, '$.settledOverride') IS NOT 'settled')
-                   OR unixepoch(thread.updated_at) >= ?)
+                   OR CAST(strftime('%s', thread.updated_at) AS INTEGER) >= ?)
             """
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
@@ -113,10 +118,10 @@ final class T3Agents {
                 id: "t3:\(id)", kind: .t3, source: "T3 Code", name: title, state: state, detail: nil,
                 lastActivity: text(2).flatMap(parseISO), prRepo: pr?.repository, prNumber: pr?.number,
                 branches: branch.map { [$0] } ?? [],
-                ticket: ticketID(in: (cwd as NSString).lastPathComponent) ?? branch.flatMap(ticketID(in:))
+                ticket: ticketID(in: folderName(cwd)) ?? branch.flatMap(ticketID(in:))
                     ?? ticketID(in: title),
                 openURL: url, resumeCommand: nil, running: state != .idle, cwd: cwd,
-                worktree: worktree.map { ($0 as NSString).lastPathComponent }
+                worktree: worktree.map(folderName)
             )
             chats.append(Chat(agent: agent, listed: sqlite3_column_int(statement, 6) != 0, nativeSessionIDs: nativeIDs))
         }
@@ -174,7 +179,7 @@ final class T3Agents {
 
     /// The same thread on T3's hosted app, which opens it in T3 Code or a browser; for Macs where
     /// nothing handles `t3code:` links, such as T3 running only as a web app.
-    static func hostedURL(for url: URL) -> URL? {
+    package static func hostedURL(for url: URL) -> URL? {
         guard url.scheme == "t3code", url.host == "threads" else { return nil }
         return URL(string: "https://app.t3.codes/threads" + url.path(percentEncoded: true))
     }

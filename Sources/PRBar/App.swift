@@ -1,4 +1,5 @@
 import AppKit
+import PRBarCore
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -25,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.notifier.update()
         }
         notifier.start()
+        pauseWhileMenusAreOpen()
         store.start()
         updater.start()
         focus.panelVisible = { [weak self] in self?.panel.isVisible ?? false }
@@ -44,6 +46,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if UserDefaults.standard.bool(forKey: Launcher.showPanelKey) {
             UserDefaults.standard.removeObject(forKey: Launcher.showPanelKey)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.showPanel() }
+        }
+    }
+
+    /// SwiftUI updates an open Menu's items whenever the panel redraws, and that closes an open
+    /// submenu (the gear menu's "Notify Me When"), so updates wait until the menu closes.
+    private func pauseWhileMenusAreOpen() {
+        let center = NotificationCenter.default
+        // Only top-level menus count, so a submenu closing can't let updates through early.
+        center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] n in
+            guard (n.object as? NSMenu)?.supermenu == nil else { return }
+            self?.store.paused = true
+        }
+        center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { [weak self] n in
+            guard (n.object as? NSMenu)?.supermenu == nil else { return }
+            self?.store.paused = false
         }
     }
 

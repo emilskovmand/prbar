@@ -1,4 +1,5 @@
 import AppKit
+import PRBarCore
 import SwiftUI
 
 /// Keyboard control of the panel: ⌘1, ⌘2 and ⌘3 pick a tab, ↑ and ↓ move through the rows,
