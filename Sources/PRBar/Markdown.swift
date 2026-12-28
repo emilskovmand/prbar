@@ -144,7 +144,11 @@ enum Markdown {
         }
 
         private mutating func startParagraph() {
-            if text.length > 0 { text.append(NSAttributedString(string: "\n", attributes: text.attributes(at: text.length - 1, effectiveRange: nil))) }
+            guard text.length > 0 else { return }
+            var attributes = text.attributes(at: text.length - 1, effectiveRange: nil)
+            // A link or name at the end of a paragraph stops there.
+            for key in [.link, .strongText] as [NSAttributedString.Key] { attributes[key] = nil }
+            text.append(NSAttributedString(string: "\n", attributes: attributes))
         }
 
         private mutating func closeText() {

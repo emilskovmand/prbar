@@ -37,7 +37,7 @@ final class ThreadBadgeTests: XCTestCase {
 
     func testBadgesEverywhereInAMessage() {
         let threads = threads(["a": "Fix the sync job"])
-        XCTAssertEqual(badges("## [Fix the sync job](thread:a) is done\n- see [Old one](thread:gone)\n\n| T |\n|---|\n| **[Fix the sync job](thread:a)** |", threads),
+        XCTAssertEqual(badges("## [Fix the sync job](thread:a)\nIt's done\n- see [Old one](thread:gone)\n\n| T |\n|---|\n| **[Fix the sync job](thread:a)** |", threads),
                        ["a:Fix the sync job", "gone:Old one", "a:Fix the sync job"])
     }
 

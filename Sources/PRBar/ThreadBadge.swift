@@ -68,10 +68,10 @@ final class Threads: ObservableObject {
 }
 
 extension NSAttributedString.Key {
-    /// On a thread's name: its id. `BadgeLayoutManager` draws the badge.
+    /// On a thread's badge: its id.
     static let threadBadge = NSAttributedString.Key("PRBarThreadBadge")
-    /// On the room around the name, which isn't part of what's copied.
-    static let badgePadding = NSAttributedString.Key("PRBarBadgePadding")
+    /// On what keeps a badge together with the punctuation after it, which isn't copied.
+    static let badgeJoiner = NSAttributedString.Key("PRBarBadgeJoiner")
     /// On bold text, which older messages have for a thread's name.
     static let strongText = NSAttributedString.Key("PRBarStrongText")
 }
@@ -98,69 +98,113 @@ enum Badges {
     }
 
     private static func badge(_ name: NSAttributedString, _ id: String, isOpen: Bool) -> NSAttributedString {
-        let badge = NSMutableAttributedString(attributedString: name)
-        let all = NSRange(location: 0, length: badge.length)
-        let size = (name.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize ?? Markdown.size
-        badge.removeAttribute(.link, range: all)
-        badge.addAttributes([.font: NSFont.systemFont(ofSize: size - 0.5, weight: .medium),
-                             .foregroundColor: isOpen ? NSColor.labelColor : NSColor.secondaryLabelColor], range: all)
-        // Spaces that don't break, so the badge's ends stay with its first and last word.
-        func room(_ width: CGFloat) -> NSAttributedString {
-            var attributes = badge.attributes(at: 0, effectiveRange: nil)
-            attributes[.kern] = width
-            attributes[.badgePadding] = true
-            return NSAttributedString(string: "\u{00A0}", attributes: attributes)
-        }
-        badge.insert(room(10), at: 0)
-        badge.append(room(2))
-        badge.addAttributes([.threadBadge: id, .cursor: NSCursor.pointingHand, .toolTip: name.string + (isOpen ? "" : "\nNot open in T3 Code any more")],
-                            range: NSRange(location: 0, length: badge.length))
+        var attributes = name.attributes(at: 0, effectiveRange: nil)
+        for key in [.link, .strongText, .strikethroughStyle] as [NSAttributedString.Key] { attributes[key] = nil }
+        let font = attributes[.font] as? NSFont ?? .systemFont(ofSize: Markdown.size)
+
+        let attachment = NSTextAttachment()
+        attachment.attachmentCell = BadgeCell(thread: id, title: name.string, font: font)
+        attributes[.attachment] = attachment
+        attributes[.threadBadge] = id
+        attributes[.cursor] = NSCursor.pointingHand
+        attributes[.toolTip] = name.string + (isOpen ? "" : "\nNot open in T3 Code any more")
+        let badge = NSMutableAttributedString(string: "\u{FFFC}", attributes: attributes)
+        badge.append(NSAttributedString(string: "\u{2060}", attributes: [.font: font, .badgeJoiner: true]
+            .merging(attributes.filter { $0.key == .paragraphStyle }) { a, _ in a }))
         return badge
     }
 
-    /// Text as it's copied: thread names without the room around them, and lines of a paragraph on lines of their own.
+    /// Text as it's copied: badges as the names of their threads, and lines of a paragraph on lines of their own.
     static func plain(_ text: NSAttributedString) -> String {
         var plain = ""
-        text.enumerateAttribute(.badgePadding, in: NSRange(location: 0, length: text.length)) { padding, range, _ in
-            if padding == nil { plain += (text.string as NSString).substring(with: range) }
+        text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, range, _ in
+            if let cell = (attributes[.attachment] as? NSTextAttachment)?.attachmentCell as? BadgeCell {
+                plain += cell.threadTitle
+            } else if attributes[.badgeJoiner] == nil {
+                plain += (text.string as NSString).substring(with: range)
+            }
         }
         return plain.replacingOccurrences(of: "\u{2028}", with: "\n")
     }
 }
 
-/// Draws the badges behind the text, one shape per line when a long name wraps, with a dot for how the thread is doing.
-final class BadgeLayoutManager: NSLayoutManager {
-    override func drawBackground(forGlyphRange glyphs: NSRange, at origin: NSPoint) {
-        super.drawBackground(forGlyphRange: glyphs, at: origin)
-        guard let storage = textStorage else { return }
-        let characters = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
-        storage.enumerateAttribute(.threadBadge, in: characters) { value, range, _ in
-            guard let id = value as? String else { return }
-            var whole = NSRange()
-            storage.attribute(.threadBadge, at: range.location, longestEffectiveRange: &whole, in: NSRange(location: 0, length: storage.length))
-            let state = Threads.shared.states[id]
-            let badge = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            guard let container = textContainer(forGlyphAt: badge.location, effectiveRange: nil) else { return }
-            var isFirst = range.location == whole.location
-            enumerateLineFragments(forGlyphRange: badge) { _, _, _, line, _ in
-                let part = NSIntersectionRange(badge, line)
-                guard part.length > 0 else { return }
-                let rect = self.boundingRect(forGlyphRange: part, in: container).offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: 0.5, dy: 0.5)
-                let shape = NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5)
-                NSColor.labelColor.withAlphaComponent(state == nil ? 0.05 : 0.1).setFill()
-                shape.fill()
-                NSColor.labelColor.withAlphaComponent(state == nil ? 0.1 : 0.18).setStroke()
-                shape.lineWidth = 0.75
-                shape.stroke()
-                if isFirst {
-                    let dot = NSBezierPath(ovalIn: NSRect(x: rect.minX + 5, y: rect.midY - 3, width: 6, height: 6))
-                    (state.map { Indicator($0).nsColor } ?? .tertiaryLabelColor).setFill()
-                    dot.fill()
-                    isFirst = false
-                }
-            }
-        }
+/// How a badge looks, in a text and outside of one.
+private enum BadgeLook {
+    static let dot: CGFloat = 6
+    static let leading: CGFloat = 7
+    static let gap: CGFloat = 5
+    static let trailing: CGFloat = 8
+
+    static func fill(isOpen: Bool) -> NSColor { NSColor.labelColor.withAlphaComponent(isOpen ? 0.1 : 0.05) }
+    static func text(isOpen: Bool) -> NSColor { isOpen ? .labelColor : .secondaryLabelColor }
+    static func dot(_ state: AgentState?) -> NSColor { state.map { Indicator($0).nsColor } ?? .tertiaryLabelColor }
+}
+
+/// A thread's name as one piece in a text: it moves to the next line whole, and is shortened when it's wider than one.
+final class BadgeCell: NSTextAttachmentCell {
+    let thread: String
+    let threadTitle: String
+    private let name: NSFont
+    private let line: NSFont
+    /// Room between the badge and the words beside it.
+    private static let margin: CGFloat = 1
+
+    init(thread: String, title: String, font: NSFont) {
+        self.thread = thread
+        threadTitle = title
+        line = font
+        let weight: NSFont.Weight = font.pointSize > Markdown.size ? .semibold : .medium
+        name = .systemFont(ofSize: font.pointSize - 0.5, weight: weight)
+        super.init()
+        setAccessibilityLabel(title)
     }
+
+    required init(coder: NSCoder) { fatalError("not used") }
+
+    private var height: CGFloat { ceil(line.ascender - line.descender) + 4 }
+
+    override func cellSize() -> NSSize {
+        let text = (threadTitle as NSString).size(withAttributes: [.font: name]).width
+        let width = BadgeLook.leading + BadgeLook.dot + BadgeLook.gap + text + BadgeLook.trailing
+        return NSSize(width: ceil(width) + 2 * Self.margin, height: height + 2)
+    }
+
+    override func cellBaselineOffset() -> NSPoint { NSPoint(x: 0, y: floor(line.descender) - 3) }
+
+    override func cellFrame(for container: NSTextContainer, proposedLineFragment line: NSRect, glyphPosition: NSPoint, characterIndex: Int) -> NSRect {
+        let style = container.layoutManager?.textStorage?.attribute(.paragraphStyle, at: characterIndex, effectiveRange: nil) as? NSParagraphStyle
+        // A little is left for a comma or colon after it.
+        let available = line.width - (style?.headIndent ?? 0) - 5
+        var size = cellSize()
+        size.width = min(size.width, max(available, 40))
+        return NSRect(origin: cellBaselineOffset(), size: size)
+    }
+
+    override func draw(withFrame frame: NSRect, in view: NSView?) {
+        let state = Threads.shared.states[thread], isOpen = state != nil
+        let badge = frame.insetBy(dx: Self.margin, dy: 1)
+        BadgeLook.fill(isOpen: isOpen).setFill()
+        NSBezierPath(roundedRect: badge, xRadius: 6, yRadius: 6).fill()
+
+        BadgeLook.dot(state).setFill()
+        NSBezierPath(ovalIn: NSRect(x: badge.minX + BadgeLook.leading, y: badge.midY - BadgeLook.dot / 2, width: BadgeLook.dot, height: BadgeLook.dot)).fill()
+
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        let x = badge.minX + BadgeLook.leading + BadgeLook.dot + BadgeLook.gap
+        let height = ceil(name.ascender - name.descender)
+        (threadTitle as NSString).draw(
+            with: NSRect(x: x, y: badge.midY - height / 2, width: badge.maxX - BadgeLook.trailing - x + 1, height: height),
+            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+            attributes: [.font: name, .foregroundColor: BadgeLook.text(isOpen: isOpen), .paragraphStyle: style])
+    }
+
+    override func draw(withFrame frame: NSRect, in view: NSView?, characterIndex: Int, layoutManager: NSLayoutManager) {
+        draw(withFrame: frame, in: view)
+    }
+
+    /// The text view handles clicks, so a badge can be selected like the words around it.
+    override func wantsToTrackMouse() -> Bool { false }
 }
 
 /// A thread's name as a badge, outside of a text.
@@ -170,16 +214,16 @@ struct ThreadBadge: View {
     @ObservedObject private var threads = Threads.shared
 
     var body: some View {
-        let state = threads.states[id]
+        let state = threads.states[id], isOpen = state != nil
         Button { threads.opening = id } label: {
-            HStack(spacing: 5) {
-                Circle().fill(state.map { Indicator($0).color } ?? Color(nsColor: .tertiaryLabelColor)).frame(width: 6, height: 6)
-                Text(title).font(.system(size: 12.5, weight: .medium)).lineLimit(1).foregroundStyle(state == nil ? .secondary : .primary)
+            HStack(spacing: BadgeLook.gap) {
+                Circle().fill(Color(nsColor: BadgeLook.dot(state))).frame(width: BadgeLook.dot, height: BadgeLook.dot)
+                Text(title).font(.system(size: 12.5, weight: .medium)).lineLimit(1).foregroundStyle(Color(nsColor: BadgeLook.text(isOpen: isOpen)))
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(state == nil ? 0.05 : 0.1)))
-            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(state == nil ? 0.1 : 0.18), lineWidth: 0.75))
+            .padding(.leading, BadgeLook.leading)
+            .padding(.trailing, BadgeLook.trailing)
+            .frame(height: 20)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: BadgeLook.fill(isOpen: isOpen))))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

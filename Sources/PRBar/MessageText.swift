@@ -198,7 +198,7 @@ private struct SelectableText: NSViewRepresentable {
 
     func makeNSView(context: Context) -> TextView {
         // The older text system measures its height right away, and lays out tables.
-        let storage = NSTextStorage(), layout = BadgeLayoutManager()
+        let storage = NSTextStorage(), layout = NSLayoutManager()
         let container = NSTextContainer(size: NSSize(width: 100, height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
         container.widthTracksTextView = true
