@@ -75,6 +75,12 @@ enum Markdown {
                 return addCell(content, run, blocks, table: blocks[index])
             }
             closeTable()
+            let isQuoted = kinds.contains { if case .blockQuote = $0 { true } else { false } }
+            if isQuoted != quoted {
+                closeText()
+                quoted = isQuoted
+                block = nil
+            }
             let id = blocks.first?.identity
             if case .codeBlock? = kinds.first {
                 closeText()
@@ -93,12 +99,6 @@ enum Markdown {
                 text.append(NSAttributedString(string: "\u{00A0}", attributes: [.font: NSFont.systemFont(ofSize: 4), .paragraphStyle: Markdown.dividerStyle()]))
                 block = nil
                 return
-            }
-            let isQuoted = kinds.contains { if case .blockQuote = $0 { true } else { false } }
-            if isQuoted != quoted {
-                closeText()
-                quoted = isQuoted
-                block = nil
             }
             var style = Style(blocks)
             if id == block ? spaced : style.item == nil && afterItem { style = Style(blocks, afterList: true) }
@@ -267,18 +267,14 @@ enum Markdown {
     // MARK: Tables
 
     /// The table as text a text view lays out in rows and columns.
-    static func laidOut(_ table: Table) -> NSAttributedString {
+    static func laidOut(_ table: Table, width: CGFloat) -> NSAttributedString {
         let grid = NSTextTable()
         grid.numberOfColumns = max(table.alignments.count, 1)
         grid.layoutAlgorithm = .automaticLayoutAlgorithm
         grid.collapsesBorders = true
         grid.hidesEmptyCells = false
         let result = NSMutableAttributedString()
-        // Each column gets the share of the width its longest cell asks for, within reason.
-        let wishes = table.alignments.indices.map { column in
-            min(max(table.rows.map { ceil($0[column].size().width) }.max() ?? 0, 24), 260) + 2 * cellPadding
-        }
-        let total = max(wishes.reduce(0, +), 1)
+        let widths = columnWidths(table, in: width)
         for (r, row) in table.rows.enumerated() {
             for (c, cell) in row.enumerated() {
                 let block = NSTextTableBlock(table: grid, startingRow: r, rowSpan: 1, startingColumn: c, columnSpan: 1)
@@ -289,7 +285,7 @@ enum Markdown {
                 block.setWidth(4, type: .absoluteValueType, for: .padding, edge: .minY)
                 block.setWidth(4, type: .absoluteValueType, for: .padding, edge: .maxY)
                 block.verticalAlignment = .topAlignment
-                block.setValue(wishes[c] / total * 100, type: .percentageValueType, for: .width)
+                block.setContentWidth(widths[c] - 2 * cellPadding - 1, type: .absoluteValueType)
                 if r == 0 { block.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06) }
                 let style = NSMutableParagraphStyle()
                 style.textBlocks = [block]
@@ -313,19 +309,39 @@ enum Markdown {
 
     private static let cellPadding: CGFloat = 7
 
+    /// Every column gets room for its longest word, and the rest of the width goes to those with long cells.
+    static func columnWidths(_ table: Table, in width: CGFloat) -> [CGFloat] {
+        let least = leastWidths(table)
+        let wishes = zip(table.alignments.indices, least).map { column, least in
+            max(least, min(table.rows.map { ceil($0[column].size().width) }.max() ?? 0, 320) + 2 * cellPadding + 2)
+        }
+        let spare = width - least.reduce(0, +)
+        guard spare > 0 else { return least }
+        let wanted = zip(wishes, least).map { $0 - $1 }, total = wanted.reduce(0, +)
+        // When every cell fits on one line, the columns share what's left over evenly.
+        if total <= spare { return wishes.map { $0 + (spare - total) / CGFloat(max(wishes.count, 1)) } }
+        return zip(least, wanted).map { $0 + spare * $1 / total }
+    }
+
     /// The width below which words in the table would break: it scrolls sideways then.
-    static func leastWidth(_ table: Table) -> CGFloat {
-        table.alignments.indices.reduce(CGFloat(1)) { total, column in
+    static func leastWidth(_ table: Table) -> CGFloat { leastWidths(table).reduce(0, +) + 1 }
+
+    private static func leastWidths(_ table: Table) -> [CGFloat] {
+        table.alignments.indices.map { column in
             let widest = table.rows.map { row -> CGFloat in
-                let cell = row[column]
-                var widest: CGFloat = 0
-                (cell.string as NSString).enumerateSubstrings(in: NSRange(location: 0, length: cell.length), options: [.byWords, .substringNotRequired]) { _, _, enclosing, _ in
-                    widest = max(widest, ceil(cell.attributedSubstring(from: enclosing).size().width))
+                let cell = row[column], text = cell.string as NSString
+                var widest: CGFloat = 0, start = 0
+                for word in cell.string.components(separatedBy: .whitespacesAndNewlines) {
+                    let length = (word as NSString).length
+                    if length > 0, start + length <= text.length {
+                        widest = max(widest, ceil(cell.attributedSubstring(from: NSRange(location: start, length: length)).size().width))
+                    }
+                    start += length + 1
                 }
                 // Room for a few words a line, so a long cell doesn't become a tall ribbon.
                 return max(widest, min(ceil(cell.size().width), 84))
             }.max() ?? 0
-            return total + min(widest, 260) + 2 * cellPadding + 2
+            return min(widest, 260) + 2 * cellPadding + 2
         }
     }
 }

@@ -151,8 +151,15 @@ private struct ZoomableImage: NSViewRepresentable {
     let file: URL
     let close: () -> Void
 
+    /// Leaves the mouse to the scroll view, also next to the image.
+    final class ImageView: NSImageView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
     /// Keeps an image that's smaller than the window in the middle.
     final class CenteringClip: NSClipView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
         override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
             var bounds = super.constrainBoundsRect(proposed)
             guard let document = documentView else { return bounds }
@@ -169,6 +176,12 @@ private struct ZoomableImage: NSViewRepresentable {
         private var fitted = true
         private var dragStart: (mouse: NSPoint, origin: NSPoint)?
         private var dragged = false
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            // The scrollers still work; everything else is for moving, zooming and closing.
+            let hit = super.hitTest(point)
+            return hit is NSScroller ? hit : frame.contains(point) ? self : nil
+        }
 
         var fit: CGFloat {
             guard let size = documentView?.frame.size, size.width > 0, size.height > 0 else { return 1 }
@@ -214,9 +227,9 @@ private struct ZoomableImage: NSViewRepresentable {
             let point = document.convert(event.locationInWindow, from: nil)
             guard document.bounds.contains(point) else { return close() }
             guard event.clickCount == 2 else { return }
-            let showsActual = abs(magnification - actual) < 0.001
-            fitted = showsActual
-            setMagnification(showsActual ? fit : actual, centeredAt: point)
+            fitted.toggle()
+            // A sharp screenshot can be shown larger than its actual size already; closer is what you want then.
+            setMagnification(fitted ? fit : actual > fit * 1.2 ? actual : fit * 2.5, centeredAt: point)
         }
 
         override var acceptsFirstResponder: Bool { false }
@@ -228,7 +241,7 @@ private struct ZoomableImage: NSViewRepresentable {
         // In pixels, so zoom doesn't depend on the resolution the file claims.
         let pixels = image.representations.map { NSSize(width: $0.pixelsWide, height: $0.pixelsHigh) }.max { $0.width < $1.width }
         if let pixels, pixels.width > 0 { image.size = pixels }
-        let view = NSImageView(image: image)
+        let view = ImageView(image: image)
         view.imageScaling = .scaleNone
         view.setFrameSize(image.size)
         view.unregisterDraggedTypes()

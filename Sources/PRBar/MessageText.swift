@@ -59,7 +59,8 @@ private struct TableBlock: View {
         let least = Markdown.leastWidth(table)
         ScrollView(.horizontal) {
             // A point less, for the border on the right.
-            SelectablePart(text: Markdown.laidOut(table), quote: quote, width: max(least, available) - 1).padding(.trailing, 1)
+            let width = max(least, available) - 1
+            SelectablePart(text: Markdown.laidOut(table, width: width), quote: quote, width: width).padding(.trailing, 1)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
     }
