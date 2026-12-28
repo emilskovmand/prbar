@@ -52,6 +52,8 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
     func show() {
         Self.installMenu()
         // On top of an app in fullscreen, where the menu bar was clicked, instead of sliding to the desktop.
+        // An app with a Dock icon can't do that.
+        if !window.isVisible { NSApp.setActivationPolicy(.accessory) }
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         NSApp.activate()
         changesFullScreen = false
@@ -67,7 +69,10 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
         // Some clicks, such as on another menu bar icon, leave PRBar the active app.
         if clickMonitor == nil {
             clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-                self?.clickedOutside()
+                guard let self else { return }
+                // On its own screen, a fullscreen window only leaves the menu bar and the Dock to click on.
+                if self.window.styleMask.contains(.fullScreen), self.window.frame.contains(NSEvent.mouseLocation) { return }
+                self.clickedOutside()
             }
         }
     }
@@ -114,13 +119,17 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
     func windowWillEnterFullScreen(_ notification: Notification) {
         changesFullScreen = true
         normalFrame = window.frame
+        // Fullscreen, an app without a Dock icon gets no menu bar, not even with the mouse at the top.
+        NSApp.setActivationPolicy(.regular)
     }
 
     func windowWillExitFullScreen(_ notification: Notification) { changesFullScreen = true }
 
     func windowDidEnterFullScreen(_ notification: Notification) { stayInFront() }
 
-    func windowDidFailToEnterFullScreen(_ window: NSWindow) { changesFullScreen = false }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        stayInFront()
+    }
 
     func windowDidFailToExitFullScreen(_ window: NSWindow) { changesFullScreen = false }
 
@@ -140,6 +149,10 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
         clickMonitor = nil
         setVisible(false)
+        // Giving up the Dock icon makes macOS pick another app to go to, so first let you get to the one you clicked.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            if let self, !self.window.isVisible { NSApp.setActivationPolicy(.accessory) }
+        }
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
@@ -165,7 +178,7 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
 
     private func refresh() { work.refresh(store.agents.map(\.agent)) }
 
-    /// A menu bar app shows no menus, but ⌘C, ⌘V, ⌘Z and ⌘W only work when a menu has them.
+    /// A menu bar app shows no menus unless it's fullscreen, but ⌘C, ⌘V, ⌘Z and ⌘W only work when a menu has them.
     private static func installMenu() {
         guard NSApp.mainMenu == nil else { return }
         let edit = NSMenu(title: "Edit")
@@ -178,11 +191,14 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
         let window = NSMenu(title: "Window")
         window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
 
+        let app = NSMenu(title: "PRBar")
+        app.addItem(withTitle: "Quit PRBar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+
         let menu = NSMenu()
         let view = NSMenu(title: "View")
         let fullScreen = view.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
         fullScreen.keyEquivalentModifierMask = [.command, .control]
-        for submenu in [NSMenu(title: "PRBar"), edit, view, window] {
+        for submenu in [app, edit, view, window] {
             let item = NSMenuItem()
             item.submenu = submenu
             menu.addItem(item)
