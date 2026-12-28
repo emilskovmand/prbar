@@ -37,6 +37,8 @@ final class CEO: ObservableObject {
     /// Messages written while the CEO works; they're its next turn.
     @Published private(set) var queued: [String] = []
     @Published private(set) var working = false
+    /// Working, and the answer isn't complete yet.
+    @Published private(set) var thinking = false
     @Published private(set) var connection = Connection.unknown
     @Published private(set) var error: String?
 
@@ -93,6 +95,7 @@ final class CEO: ObservableObject {
         queued = []
         chat.entries.append(Entry(content: .you(current)))
         working = true
+        thinking = true
         do {
             try Self.writeInstructions(to: ceoFolder)
             turn = try CEOSession(message: current, session: chat.session, resuming: chat.begun,
@@ -132,11 +135,17 @@ final class CEO: ObservableObject {
             }
         case .failure(let message):
             add(.failure(message))
+        case .model(let model):
+            // A dated name such as "claude-opus-5-6-20261201" is the same model.
+            if !model.hasPrefix(CEOSession.model) { error = "This answer came from \(model) instead of \(CEOSession.model)" }
+        case .finished:
+            thinking = false
         }
     }
 
     private func ended(_ problem: String?) {
         working = false
+        thinking = false
         turn = nil
         calls = [:]
         // Cut off before it answered, Claude Code may or may not have kept the session, and its id can't be used twice.

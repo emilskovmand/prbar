@@ -11,8 +11,10 @@ final class CEOTests: XCTestCase {
                        [.toolCall(id: "t1", name: "mcp__t3-code__t3_thread_send", input: .init(threadId: "a"))])
         XCTAssertEqual(events(#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":[{"type":"text","text":"no"}]}]}}"#),
                        [.toolResult(id: "t1", failed: true, text: "no")])
-        XCTAssertEqual(events(#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#), [])
-        XCTAssertEqual(events(#"{"type":"result","is_error":true,"result":"Out of credits"}"#), [.failure("Out of credits")])
+        XCTAssertEqual(events(#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#), [.finished])
+        XCTAssertEqual(events(#"{"type":"result","is_error":true,"result":"Out of credits"}"#), [.failure("Out of credits"), .finished])
+        XCTAssertEqual(events(#"{"type":"assistant","message":{"model":"claude-opus-5-6","content":[{"type":"text","text":"ok"}]}}"#), [.model("claude-opus-5-6"), .reply("ok")])
+        XCTAssertEqual(events(#"{"type":"assistant","message":{"model":"<synthetic>","content":[]}}"#), [])
         XCTAssertEqual(events(#"{"type":"user","message":{"content":"plain"}}"#), [])
         XCTAssertEqual(events("not json"), [])
     }
@@ -52,6 +54,14 @@ final class CEOTests: XCTestCase {
         ceo.send()
         XCTAssertFalse(ceo.working)
         XCTAssertEqual(ceo.queued, ["Stop everything"])
+    }
+
+    func testSaysWhenAnotherModelAnswered() {
+        let ceo = CEO(file: nil)
+        ceo.handle(.model("claude-opus-5-6"))
+        XCTAssertNil(ceo.error)
+        ceo.handle(.model("claude-opus-5-5"))
+        XCTAssertEqual(ceo.error, "This answer came from claude-opus-5-5 instead of claude-opus-5-6")
     }
 
     func testReadsTheConnectionStatus() {

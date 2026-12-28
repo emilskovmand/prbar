@@ -10,9 +10,10 @@ final class AgentsWindowVisibility: ObservableObject {
 /// The Agents window: the chat with the CEO on the left, and what every agent is working on to the right.
 final class AgentsWindow: NSObject, NSWindowDelegate {
     private let store: Store
-    private let ceo = CEO()
+    private let ceo: CEO
     private let work = AgentWork()
     private var timer: Timer?
+    private var clickMonitor: Any?
 
     private lazy var window: NSWindow = {
         // Room for two agents side by side, on a screen that has it.
@@ -31,8 +32,13 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
         return window
     }()
 
-    init(store: Store) {
+    init(store: Store, ceo: CEO = CEO()) {
         self.store = store
+        self.ceo = ceo
+        super.init()
+        NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.clickedOutside()
+        }
     }
 
     func show() {
@@ -41,13 +47,33 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         setVisible(true)
+        // Some clicks, such as on another menu bar icon, leave PRBar the active app.
+        if clickMonitor == nil {
+            clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+                self?.clickedOutside()
+            }
+        }
+    }
+
+    /// Hides the window like the menu bar panel. It's only taken off the screen, so it comes back as it
+    /// was, and the CEO keeps working. While you approve the CEO in the browser it stays.
+    private func clickedOutside() {
+        guard window.isVisible, ceo.connection != .connecting else { return }
+        window.orderOut(nil)
+        hidden()
+    }
+
+    private func hidden() {
+        if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
+        clickMonitor = nil
+        setVisible(false)
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
         setVisible(window.occlusionState.contains(.visible))
     }
 
-    func windowWillClose(_ notification: Notification) { setVisible(false) }
+    func windowWillClose(_ notification: Notification) { hidden() }
 
     private func setVisible(_ visible: Bool) {
         guard visible != AgentsWindowVisibility.shared.visible else { return }
@@ -229,10 +255,6 @@ private struct CEOChat: View {
     private var header: some View {
         HStack(spacing: 8) {
             Text("CEO").font(.system(size: 13, weight: .semibold))
-            if ceo.working {
-                ProgressView().controlSize(.mini)
-                Text("Working").font(.system(size: 11)).foregroundStyle(.secondary)
-            }
             Spacer()
             if ceo.working { Button("Stop") { ceo.stop() }.controlSize(.small) }
             Menu {
@@ -271,6 +293,7 @@ private struct CEOChat: View {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(ceo.chat.entries) { EntryView(content: $0.content) }
                 ForEach(Array(ceo.queued.enumerated()), id: \.offset) { EntryView(content: .you($0.element)).opacity(0.6) }
+                if ceo.thinking { ThinkingRow() }
             }
             .padding(14)
         }
@@ -320,6 +343,13 @@ private struct CEOChat: View {
                 .font(.system(size: 13))
                 .focused($writing)
                 .onSubmit { ceo.send() }
+                .onKeyPress(keys: [.return], phases: .down) { press in
+                    // Without this, Shift-Return sends like Return does.
+                    guard press.modifiers.contains(.shift), let editor = NSApp.keyWindow?.firstResponder as? NSTextView
+                    else { return .ignored }
+                    editor.insertNewlineIgnoringFieldEditor(nil)
+                    return .handled
+                }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
                 .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.05)))
@@ -331,7 +361,7 @@ private struct CEOChat: View {
             .buttonStyle(.plain)
             .disabled(!ceo.canSend)
             .padding(.bottom, 3)
-            .help("Send (Return). Option-Return adds a line.")
+            .help("Send (Return). Shift-Return adds a line.")
             .accessibilityLabel("Send")
         }
         .padding(12)
@@ -359,6 +389,42 @@ private struct ConnectionBox<Buttons: View>: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.1)))
         .padding(.horizontal, 12)
+    }
+}
+
+/// "Thinking" under the latest message, drawn like T3 Code's: muted, with a light band moving across it.
+private struct ThinkingRow: View {
+    private static let band: CGFloat = 72
+    private static let period: TimeInterval = 2.2
+
+    @ObservedObject private var window = AgentsWindowVisibility.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        label.foregroundStyle(.secondary)
+            .overlay {
+                if !reduceMotion {
+                    TimelineView(.animation(minimumInterval: 1 / 30, paused: !window.visible)) { context in
+                        let progress = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.period) / Self.period
+                        label.foregroundStyle(.primary).mask {
+                            GeometryReader { geometry in
+                                LinearGradient(colors: [.clear, .black, .clear], startPoint: .leading, endPoint: .trailing)
+                                    .frame(width: Self.band)
+                                    .offset(x: -Self.band + progress * (geometry.size.width + Self.band))
+                            }
+                        }
+                    }
+                    .accessibilityHidden(true)
+                }
+            }
+            .frame(minHeight: 24)
+    }
+
+    private var label: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "brain").font(.system(size: 14)).frame(width: 16, height: 16)
+            Text("Thinking").font(.system(size: 14))
+        }
     }
 }
 

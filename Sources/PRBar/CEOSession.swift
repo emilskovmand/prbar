@@ -11,7 +11,13 @@ final class CEOSession {
         case toolCall(id: String, name: String, input: ToolInput)
         case toolResult(id: String, failed: Bool, text: String)
         case failure(String)
+        /// The model that wrote an answer.
+        case model(String)
+        /// The answer is complete; the process takes a moment longer to quit.
+        case finished
     }
+
+    static let model = "claude-opus-5-6"
 
     struct ToolInput: Decodable, Equatable {
         var threadId: String?
@@ -25,7 +31,7 @@ final class CEOSession {
     init(message: String, session: String, resuming: Bool, onEvent: @escaping (Event) -> Void, onEnd: @escaping (String?) -> Void) throws {
         let config = ["mcpServers": [T3Connection.server: ["type": "http", "url": T3Connection.url]]]
         let args = [
-            "claude", "-p", "--output-format", "stream-json", "--verbose",
+            "claude", "-p", "--output-format", "stream-json", "--verbose", "--model", Self.model,
             "--tools", "", "--allowedTools", "mcp__\(T3Connection.server)",
             "--strict-mcp-config", "--mcp-config", String(decoding: try JSONEncoder().encode(config), as: UTF8.self),
             resuming ? "--resume" : "--session-id", session,
@@ -83,11 +89,14 @@ final class CEOSession {
             let status = servers.first { $0["name"] as? String == T3Connection.server }?["status"] as? String
             return [.tools(status: status ?? "failed")]
         case "assistant", "user":
-            let content = (message["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
-            return content.compactMap(event)
+            let body = message["message"] as? [String: Any]
+            let events = (body?["content"] as? [[String: Any]] ?? []).compactMap(event)
+            // Claude Code writes some messages itself, such as errors, as "<synthetic>".
+            guard let model = body?["model"] as? String, model.hasPrefix("claude") else { return events }
+            return [.model(model)] + events
         case "result":
-            guard message["is_error"] as? Bool == true else { return [] }
-            return [.failure(message["result"] as? String ?? "The CEO couldn't finish")]
+            guard message["is_error"] as? Bool == true else { return [.finished] }
+            return [.failure(message["result"] as? String ?? "The CEO couldn't finish"), .finished]
         default:
             return []
         }
