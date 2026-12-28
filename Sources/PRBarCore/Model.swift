@@ -169,9 +169,10 @@ private let projectNames: NSCache<NSString, NSString> = {
 /// The name of the project a folder belongs to: the main checkout's, also for a worktree of it.
 package func projectName(of folder: String) -> String {
     // Asked for on every redraw, and it doesn't change.
-    if let known = projectNames.object(forKey: folder as NSString) { return known as String }
+    let key = NSString(string: folder)
+    if let known = projectNames.object(forKey: key) { return known.description }
     let name = findProjectName(of: folder)
-    projectNames.setObject(name as NSString, forKey: folder as NSString)
+    projectNames.setObject(NSString(string: name), forKey: key)
     return name
 }
 

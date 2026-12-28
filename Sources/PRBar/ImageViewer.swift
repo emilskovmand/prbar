@@ -233,6 +233,8 @@ private struct ZoomableImage: NSViewRepresentable {
         }
 
         override var acceptsFirstResponder: Bool { false }
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     }
 
     func makeNSView(context: Context) -> ScrollView {

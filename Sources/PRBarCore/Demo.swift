@@ -71,13 +71,19 @@ package enum Demo {
         return a
     }()
 
+    private static let reviewAgent: Agent = {
+        var agent = Agent(id: "t3:review", kind: .t3, source: "T3 Code", name: "Review the sync fix", state: .working, detail: nil,
+              lastActivity: Date(timeIntervalSinceNow: -60), prRepo: repo, prNumber: 418, branches: [], ticket: nil,
+              openURL: nil, resumeCommand: nil)
+        agent.project = "shop"
+        return agent
+    }()
+
     static let localAgents = [
         syncAgent,
         giftCardAgent,
         agent(.t3, "T3 Code", "Apple Pay checkout", .needsYou, ago: 180, pr: 412),
-        Agent(id: "t3:review", kind: .t3, source: "T3 Code", name: "Review the sync fix", state: .working, detail: nil,
-              lastActivity: Date(timeIntervalSinceNow: -60), prRepo: repo, prNumber: 418, branches: [], ticket: nil,
-              openURL: nil, resumeCommand: nil),
+        reviewAgent,
         agent(.t3, "T3 Code", "Export orders as CSV", .idle, ago: 90, pr: nil),
         agent(.local, "CLI", "Explain the order state machine", .idle, ago: 5 * 3600, pr: nil),
     ]
