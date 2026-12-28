@@ -1,0 +1,142 @@
+# Builds and tests the shared code and the `prbar` command on Linux and Windows, and the Linux command
+# inside WSL; then the tray app for both. The Windows parts can't be done from a Mac.
+name: Linux and Windows
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Run the tests
+        run: |
+          docker run --rm -v "$PWD":/src:ro swift:6.3-jammy bash -euc '
+            apt-get update -qq && apt-get install -y -qq libsqlite3-dev rsync >/dev/null
+            rsync -a --exclude .build --exclude .git /src/ /work/ && cd /work && swift test'
+      - run: ./scripts/build-linux.sh amd64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prbar-linux-amd64
+          path: build/linux-amd64/prbar
+
+  wsl:
+    needs: linux
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: prbar-linux-amd64
+          path: linux
+      - name: Install Ubuntu in WSL
+        shell: pwsh
+        run: |
+          wsl.exe --install --distribution Ubuntu-22.04 --no-launch --web-download
+          if ($LASTEXITCODE -ne 0) { throw "installing Ubuntu failed" }
+          wsl.exe -d Ubuntu-22.04 -u root --exec uname -a
+      - shell: pwsh
+        run: python scripts/test-wsl.py Ubuntu-22.04 "$PWD\linux\prbar"
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      SWIFT_VERSION: 6.3.3
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Swift
+        shell: pwsh
+        run: |
+          $release = "swift-$env:SWIFT_VERSION-RELEASE"
+          $url = "https://download.swift.org/swift-$env:SWIFT_VERSION-release/windows10/$release/$release-windows10.exe"
+          $installer = "$env:RUNNER_TEMP\swift.exe"
+          curl.exe --fail --silent --show-error --location --output $installer $url
+          if ($LASTEXITCODE -ne 0) { throw "downloading Swift failed" }
+          $signature = Get-AuthenticodeSignature $installer
+          if ($signature.Status -ne 'Valid') { throw "the Swift installer's signature is $($signature.Status)" }
+          $setup = Start-Process $installer -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+          if ($setup.ExitCode -notin 0, 3010) { throw "installing Swift failed: $($setup.ExitCode)" }
+          # The installer changes the settings new sessions start with; later steps need them now.
+          foreach ($scope in 'Machine', 'User') {
+            $path = [Environment]::GetEnvironmentVariable('Path', $scope)
+            $path -split ';' | Where-Object { $_ -match 'Swift' } | Add-Content $env:GITHUB_PATH
+            $sdk = [Environment]::GetEnvironmentVariable('SDKROOT', $scope)
+            if ($sdk) { "SDKROOT=$sdk" | Add-Content $env:GITHUB_ENV }
+          }
+
+      - run: swift --version
+      - run: swift build
+      - run: swift test
+
+      # Without a login there are no PRs, but every source is read once.
+      - run: swift run prbar --dump
+
+  tray-linux:
+    needs: linux
+    # The oldest supported release, since the app runs on that version of glibc or newer.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: prbar-linux-amd64
+          path: tray/src-tauri/engine
+      - run: chmod +x tray/src-tauri/engine/prbar
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: npm ci && npm test
+        working-directory: tray
+      - run: cargo test --locked
+        working-directory: tray/src-tauri
+      - run: npm run build -- --bundles deb
+        working-directory: tray
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PRBar-linux-amd64
+          path: tray/src-tauri/target/release/bundle/deb/*.deb
+
+  tray-windows:
+    needs: linux
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: prbar-linux-amd64
+          path: tray/src-tauri/engine
+      - run: npm ci
+        working-directory: tray
+      - run: cargo test --locked
+        working-directory: tray/src-tauri
+      - run: npm run build -- --bundles nsis
+        working-directory: tray
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PRBar-windows
+          path: tray/src-tauri/target/release/bundle/nsis/*.exe
+      - name: Install Ubuntu in WSL
+        shell: pwsh
+        run: |
+          wsl.exe --install --distribution Ubuntu-22.04 --no-launch --web-download
+          if ($LASTEXITCODE -ne 0) { throw "installing Ubuntu failed" }
+          wsl.exe -d Ubuntu-22.04 -u root --exec uname -a
+      - name: Run the installed app against WSL
+        shell: pwsh
+        run: |
+          $installer = (Get-ChildItem tray/src-tauri/target/release/bundle/nsis/*.exe)[0].FullName
+          ./scripts/test-tray.ps1 -Installer $installer -Distribution Ubuntu-22.04 -Screenshots screenshots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-screenshots
+          path: screenshots

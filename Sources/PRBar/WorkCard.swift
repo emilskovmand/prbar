@@ -1,3 +1,4 @@
+import PRBarCore
 import SwiftUI
 
 /// An agent as the work it's doing: its latest screenshot, or its last words when it has none.

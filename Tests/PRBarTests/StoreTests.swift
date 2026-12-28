@@ -1,9 +1,9 @@
 import XCTest
-@testable import PRBar
+@testable import PRBarCore
 
 final class StoreTests: XCTestCase {
     func testSessionsT3RunsOpenInT3() {
-        let store = Store(defaults: nil)
+        let store = Store(saved: nil)
         let url = URL(string: "t3code://threads/env/thread%3Achild")!
         store.t3ThreadURLs = ["session-child": url, "codex-thread": url]
 
@@ -16,7 +16,7 @@ final class StoreTests: XCTestCase {
     }
 
     func testOnlyListsPRsWorkedOnFromThisMac() {
-        let store = Store(defaults: nil)
+        let store = Store(saved: nil)
         store.prs = [makePR(1), makePR(2, failed: 1), makePR(3, draft: true), makePR(4, repo: "Acme/API")]
         store.localAgents = [makeAgent(state: .working, prRepo: "acme/shop", prNumber: 1)]
         store.chatPRs = ["acme/shop#3", "acme/api#4"]
@@ -28,16 +28,24 @@ final class StoreTests: XCTestCase {
     }
 
     func testAPRStaysListedAfterItsChatIsGone() throws {
+        let dir = try TemporaryDirectory()
+        try checkStaysListed(.file(dir.url.appendingPathComponent("prbar/local-prs.json")))
+
+        #if os(macOS)
         let suite = "prbar-tests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        try checkStaysListed(.defaults(defaults))
+        #endif
+    }
 
-        let store = Store(defaults: defaults)
+    private func checkStaysListed(_ saved: SavedPRs) throws {
+        let store = Store(saved: saved)
         store.prs = [makePR(1), makePR(2)]
         store.localAgents = [makeAgent(prRepo: "acme/shop", prNumber: 1)]
         store.publish()
 
-        let relaunched = Store(defaults: defaults)
+        let relaunched = Store(saved: saved)
         relaunched.publish()  // GitHub hasn't answered yet, which must not forget anything
         relaunched.prs = [makePR(1), makePR(2)]
         relaunched.publish()

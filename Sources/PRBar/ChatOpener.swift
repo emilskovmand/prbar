@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import os
+import PRBarCore
 
 /// Opens an agent's chat where it lives: the iTerm/Terminal tab of a running CLI session, a new
 /// iTerm tab (or Terminal window) or Claude Desktop for a finished one, Codex, T3 Code or Antigravity.

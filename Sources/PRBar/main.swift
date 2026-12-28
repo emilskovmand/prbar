@@ -1,4 +1,5 @@
 import AppKit
+import PRBarCore
 import SwiftUI
 
 let app = NSApplication.shared

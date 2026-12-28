@@ -1,4 +1,5 @@
 import Foundation
+import PRBarCore
 
 /// The CEO's way into T3 Code: its thread tools, which T3 Code opens to an outside app once you approve
 /// it on a page in your browser. Claude Code keeps the approval, for the CEO's folder only.

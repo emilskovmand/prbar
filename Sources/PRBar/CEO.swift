@@ -1,3 +1,4 @@
+import PRBarCore
 import SwiftUI
 
 /// The chat with the CEO, who runs your other agents for you.

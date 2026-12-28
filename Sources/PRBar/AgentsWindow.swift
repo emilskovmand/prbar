@@ -1,4 +1,5 @@
 import AppKit
+import PRBarCore
 import SwiftUI
 
 /// Whether the Agents window can be seen, so polling stops while it can't.
@@ -123,17 +124,22 @@ struct AgentsView: View {
     @State private var viewing: String?
 
     var body: some View {
-        HStack(spacing: 0) {
-            CEOChat(ceo: ceo).frame(width: 340)
-            Divider()
-            board.overlay {
-                if let linked = store.agents.first(where: { $0.id == viewing }) {
-                    WorkViewer(linked: linked, summary: work.summary(of: linked.agent)) { viewing = nil }
+        GeometryReader { window in
+            HStack(spacing: 0) {
+                CEOChat(ceo: ceo).frame(width: Self.chatWidth(in: window.size.width))
+                Divider()
+                board.overlay {
+                    if let linked = store.agents.first(where: { $0.id == viewing }) {
+                        WorkViewer(linked: linked, summary: work.summary(of: linked.agent)) { viewing = nil }
+                    }
                 }
             }
         }
         .frame(minWidth: 720, minHeight: 420)
     }
+
+    /// The chat's share of the window, within what's comfortable to read.
+    static func chatWidth(in window: CGFloat) -> CGFloat { min(max(window * 0.29, 320), 620).rounded() }
 
     /// The agents in the order they need attention. One whose own turn is over but has a subagent
     /// running still counts as working. Sessions a script started through the SDK are only counted.

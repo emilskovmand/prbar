@@ -1,5 +1,6 @@
 import AppKit
 import ImageIO
+import PRBarCore
 
 /// What each agent is working on, for the cards in the Agents window.
 final class AgentWork: ObservableObject {

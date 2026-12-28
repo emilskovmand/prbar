@@ -1,4 +1,5 @@
 import AppKit
+import PRBarCore
 
 /// Opens links in the default browser, switching to a tab that already shows the page instead of
 /// opening a duplicate. Browsers without tab scripting (Firefox…) always get a new tab, and so does

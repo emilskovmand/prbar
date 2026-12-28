@@ -1,4 +1,5 @@
 import AppKit
+import PRBarCore
 import SwiftUI
 
 /// Keyboard control of the panel: ⌘1 and ⌘2 pick a tab, ⌘3 opens the Agents window, ↑ and ↓ move

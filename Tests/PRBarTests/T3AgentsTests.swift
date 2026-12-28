@@ -1,6 +1,10 @@
+#if canImport(SQLite3)
 import SQLite3
+#else
+import CSQLite
+#endif
 import XCTest
-@testable import PRBar
+@testable import PRBarCore
 
 /// Reads a made-up T3 Code state database shaped like `statev2.sqlite`.
 final class T3AgentsTests: XCTestCase {
@@ -158,7 +162,6 @@ final class T3AgentsTests: XCTestCase {
         XCTAssertEqual(routed.kind, .t3)
         XCTAssertEqual(routed.source, "T3 Code")
         XCTAssertEqual(routed.openURL, url)
-        XCTAssertEqual(ChatOpener.destination(for: routed), "Opens in T3 Code")
         // What PRBar learned from the session itself stays.
         XCTAssertEqual(routed.id, local.id)
         XCTAssertTrue(routed.hasCodeChanges)

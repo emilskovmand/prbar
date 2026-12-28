@@ -1,4 +1,5 @@
 import Foundation
+import PRBarCore
 
 /// Runs the CEO as Claude Code sessions of PRBar's own, one process per turn, so it isn't a thread in
 /// T3 Code. It has no tools but T3's thread tools, which it reaches the way any outside app does: after

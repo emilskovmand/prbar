@@ -1,0 +1,99 @@
+import Foundation
+
+/// Made-up PRs, agents and review requests for `PRBar --demo-screenshots`, which renders the README images.
+package enum Demo {
+    private static let repo = "acme/shop"
+
+    private static func pr(_ number: Int, _ title: String, draft: Bool = false, review: String? = nil,
+                           mergeable: String = "MERGEABLE", threads: Int = 0, passed: Int = 6, failed: Int = 0,
+                           pending: Int = 0, author: String = "you", age: TimeInterval = 86400,
+                           newCommits: Bool = false, mergedAgo: TimeInterval? = nil) -> PullRequest {
+        PullRequest(
+            repo: repo, number: number, title: title,
+            url: URL(string: "https://github.com/\(repo)/pull/\(number)")!,
+            isDraft: draft, headRef: "branch-\(number)", reviewDecision: review, mergeable: mergeable,
+            unresolvedThreads: threads, checksPassed: passed, checksFailed: failed, checksPending: pending,
+            author: author, createdAt: Date(timeIntervalSinceNow: -age),
+            lastCommitAt: Date(timeIntervalSinceNow: newCommits ? -600 : -age),
+            mergedAt: mergedAgo.map { Date(timeIntervalSinceNow: -$0) }
+        )
+    }
+
+    static let prs = [
+        pr(412, "Add Apple Pay to checkout", review: "CHANGES_REQUESTED"),
+        pr(418, "Fix flaky inventory sync job", mergeable: "CONFLICTING", failed: 1),
+        pr(405, "Cache product images at the edge", review: "APPROVED"),
+        pr(421, "Upgrade to React 19", pending: 4),
+        pr(423, "Gift cards: balance lookup", draft: true),
+        pr(399, "Spike: semantic product search", draft: true, mergeable: "CONFLICTING", passed: 3, failed: 2),
+    ]
+
+    static let merged = [
+        pr(416, "Show delivery estimates on the product page", mergedAgo: 2 * 3600),
+        pr(408, "Retry failed webhook deliveries", mergedAgo: 30 * 3600),
+    ]
+
+    private static func agent(_ kind: Agent.Kind, _ source: String, _ name: String, _ state: AgentState,
+                              ago: TimeInterval, pr: Int?, worktree: String? = nil, edited: Bool = false) -> Agent {
+        Agent(id: name, kind: kind, source: source, name: name, state: state, detail: nil,
+              lastActivity: Date(timeIntervalSinceNow: -ago), prRepo: pr == nil ? nil : repo, prNumber: pr,
+              branches: [], ticket: nil, openURL: nil, resumeCommand: nil, worktree: worktree, hasCodeChanges: edited)
+    }
+
+    private static func sub(_ id: String, _ name: String, parent: String? = nil, type: String? = nil,
+                            running: Bool, watching: Bool = false, started: TimeInterval, last: TimeInterval = 5) -> Subagent {
+        Subagent(id: id, parentID: parent, name: name, type: type, running: running,
+                 startedAt: Date(timeIntervalSinceNow: -started), lastActivity: Date(timeIntervalSinceNow: -last),
+                 watching: watching)
+    }
+
+    private static let syncAgent: Agent = {
+        var a = agent(.t3, "T3 Code", "Fix flaky inventory sync", .working, ago: 12, pr: 418, worktree: "inventory-sync", edited: true)
+        a.subagents = [
+            sub("a1", "Find where the sync job retries", type: "Explore", running: false, started: 600, last: 420),
+            sub("a2", "Write a regression test for the race", running: true, started: 240),
+            sub("a3", "/code-review medium", parent: "a2", running: true, started: 50),
+            sub("a4", "Check the queue library's changelog", type: "web-fetch", running: true, started: 30),
+        ]
+        a.finishedSubagents = 3
+        return a
+    }()
+
+    private static let giftCardAgent: Agent = {
+        var a = agent(.local, "Desktop", "Gift card balance API", .working, ago: 70, pr: 423, worktree: "gift-cards", edited: true)
+        a.subagents = [
+            sub("b1", "Work on the balance endpoint", running: true, started: 900),
+            sub("b2", "Work on the checkout UI", running: true, watching: true, started: 880),
+            sub("b3", "/code-review high", parent: "b1", running: true, started: 120),
+        ]
+        return a
+    }()
+
+    static let localAgents = [
+        syncAgent,
+        giftCardAgent,
+        agent(.t3, "T3 Code", "Apple Pay checkout", .needsYou, ago: 180, pr: 412),
+        Agent(id: "t3:review", kind: .t3, source: "T3 Code", name: "Review the sync fix", state: .working, detail: nil,
+              lastActivity: Date(timeIntervalSinceNow: -60), prRepo: repo, prNumber: 418, branches: [], ticket: nil,
+              openURL: nil, resumeCommand: nil),
+        agent(.t3, "T3 Code", "Export orders as CSV", .idle, ago: 90, pr: nil),
+        agent(.local, "CLI", "Explain the order state machine", .idle, ago: 5 * 3600, pr: nil),
+    ]
+    static let codexAgents = [agent(.codex, "Codex", "Edge caching for product images", .idle, ago: 2 * 3600, pr: 405)]
+
+    static let reviewRequested = [
+        ReviewPR(pr: pr(431, "Rate-limit the public API", author: "jane-doe", age: 5 * 3600),
+                 requestedAt: Date(timeIntervalSinceNow: -3 * 3600), myReview: nil, myReviewAt: nil),
+        ReviewPR(pr: pr(427, "Move order emails to the new queue", failed: 1, author: "john-doe", age: 3 * 86400),
+                 requestedAt: Date(timeIntervalSinceNow: -26 * 3600), myReview: nil, myReviewAt: nil),
+        ReviewPR(pr: pr(433, "Fix typos in the onboarding copy", author: "jane-doe", age: 1800),
+                 requestedAt: Date(timeIntervalSinceNow: -1200), myReview: nil, myReviewAt: nil),
+    ]
+    static let reviewUpdated = [
+        ReviewPR(pr: pr(409, "Split the orders service", author: "john-doe", age: 6 * 86400, newCommits: true),
+                 requestedAt: nil, myReview: "APPROVED", myReviewAt: Date(timeIntervalSinceNow: -86400)),
+        ReviewPR(pr: pr(402, "Dark mode for the dashboard", author: "jane-doe",
+                        age: 9 * 86400, newCommits: true),
+                 requestedAt: nil, myReview: "CHANGES_REQUESTED", myReviewAt: Date(timeIntervalSinceNow: -2 * 86400)),
+    ]
+}
