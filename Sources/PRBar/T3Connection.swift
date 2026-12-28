@@ -2,7 +2,7 @@ import Foundation
 import PRBarCore
 
 /// The CEO's way into T3 Code: its thread tools, which T3 Code opens to an outside app once you approve
-/// it on a page in your browser. Claude Code keeps the approval, for the CEO's folder only.
+/// it on a page in your browser. Each provider signs in and keeps the approval itself.
 enum T3Connection {
     enum Status: Equatable { case approved, needed, unreachable }
 
@@ -16,20 +16,54 @@ enum T3Connection {
         return (runtime?.origin ?? "http://127.0.0.1:3773") + "/mcp"
     }
 
-    /// Asks Claude Code whether T3 Code lets the CEO in.
-    static func check() throws -> Status {
-        try addServer()
-        return status(in: try describeServer() ?? "")
+    /// Asks the provider whether T3 Code lets the CEO in.
+    static func check(_ provider: CEOProvider) throws -> Status {
+        guard provider.isInstalled else { throw Shell.Failure(description: provider.notInstalled) }
+        try FileManager.default.createDirectory(at: ceoFolder, withIntermediateDirectories: true)
+        switch provider {
+        case .claude:
+            try addServer()
+            return status(in: try describeServer() ?? "")
+        case .codex:
+            guard isRunning() else { return .unreachable }
+            let list = try Shell.run(["codex", "mcp", "list", "--json", "-c", codexURL()], cwd: ceoFolder.path, timeout: 60)
+            return codexStatus(in: list)
+        }
+    }
+
+    static func codexStatus(in list: Data) -> Status {
+        struct Server: Decodable {
+            let name: String
+            let auth_status: String?
+        }
+        let status = (try? JSONDecoder().decode([Server].self, from: list))?.first { $0.name == server }?.auth_status
+        return status == nil || status == "not_logged_in" ? .needed : .approved
+    }
+
+    private static func codexURL() throws -> String { try CEOProvider.codexServer(url)[0] }
+
+    /// Whether T3 Code's server answers at all; without a key it says no, which is an answer.
+    private static func isRunning() -> Bool {
+        (try? Shell.run(["curl", "-s", "-o", "/dev/null", "--max-time", "5", url], timeout: 10)) != nil
     }
 
     /// Opens T3 Code's approval page and waits for your answer there. `onEnd` is called on the main thread
     /// with whether you approved; terminating the process gives up waiting.
-    static func askForApproval(onEnd: @escaping (Bool) -> Void) throws -> Process {
-        try addServer()
+    static func askForApproval(for provider: CEOProvider, onEnd: @escaping (Bool) -> Void) throws -> Process {
+        guard provider.isInstalled else { throw Shell.Failure(description: provider.notInstalled) }
+        try FileManager.default.createDirectory(at: ceoFolder, withIntermediateDirectories: true)
+        let login: [String]
+        switch provider {
+        case .claude:
+            try addServer()
+            login = ["claude", "mcp", "login", server]
+        case .codex:
+            login = ["codex", "mcp", "login", server, "-c", try codexURL()]
+        }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         // The login only runs in a terminal, so `script` gives it one.
-        process.arguments = ["script", "-q", "/dev/null", "claude", "mcp", "login", server]
+        process.arguments = ["script", "-q", "/dev/null"] + login
         process.currentDirectoryURL = ceoFolder
         process.environment = ProcessInfo.processInfo.environment.merging(["PATH": Shell.path]) { $1 }
         process.standardInput = FileHandle.nullDevice
@@ -52,7 +86,6 @@ enum T3Connection {
 
     /// Adds T3 Code's server for the CEO's folder, again when T3 Code has moved to another port.
     private static func addServer() throws {
-        try FileManager.default.createDirectory(at: ceoFolder, withIntermediateDirectories: true)
         if let known = try describeServer() {
             if known.contains(url) { return }
             _ = try claude("remove", "--scope", "local", server)
@@ -70,10 +103,6 @@ enum T3Connection {
     }
 
     private static func claude(_ args: String...) throws -> String {
-        do {
-            return String(decoding: try Shell.run(["claude", "mcp"] + args, cwd: ceoFolder.path, timeout: 60), as: UTF8.self)
-        } catch let failure as Shell.Failure where failure.status == 127 {
-            throw Shell.Failure(description: "The CEO needs Claude Code, and the claude command wasn't found")
-        }
+        String(decoding: try Shell.run(["claude", "mcp"] + args, cwd: ceoFolder.path, timeout: 60), as: UTF8.self)
     }
 }

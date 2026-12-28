@@ -363,12 +363,28 @@ private struct CEOChat: View {
     private var header: some View {
         HStack(spacing: 8) {
             Text("CEO").font(.system(size: 13, weight: .semibold))
+            Text(ceo.model.name).font(.system(size: 11)).foregroundStyle(.tertiary).help("The CEO runs on \(ceo.provider.name). Change it in the ••• menu.")
             Spacer()
             if ceo.working { Button("Stop") { ceo.stop() }.controlSize(.small) }
             Menu {
                 Button("New Chat") { ceo.startOver() }.disabled(isNew || ceo.working)
                 Button("Change the CEO's Access…") { ceo.connect() }.disabled(ceo.working || ceo.connection == .connecting)
                 Divider()
+                Menu("Runs On") {
+                    ForEach(CEOProvider.allCases) { provider in
+                        let installed = provider.isInstalled
+                        Toggle(installed ? provider.name : "\(provider.name) (not installed)",
+                               isOn: Binding(get: { ceo.provider == provider }, set: { _ in ceo.run(on: provider) }))
+                            .disabled(!installed && ceo.provider != provider)
+                    }
+                }
+                .disabled(ceo.working)
+                Menu("Model") {
+                    ForEach(ceo.provider.models) { model in
+                        Toggle(model.name, isOn: Binding(get: { ceo.model == model }, set: { _ in ceo.use(model) }))
+                    }
+                }
+                .disabled(ceo.working)
                 Button("Instructions…") { editingInstructions = true }
                 Toggle("Let the CEO Write to Me First", isOn: $writesOnItsOwn)
             } label: {
@@ -426,7 +442,7 @@ private struct CEOChat: View {
     @ViewBuilder private var connection: some View {
         switch ceo.connection {
         case .needed:
-            ConnectionBox(title: "Connect the CEO to T3 Code", text: "T3 Code asks you to approve it in your browser. \(Self.accessHint)") {
+            ConnectionBox(title: "Connect the CEO to T3 Code", text: "T3 Code asks you to approve \(ceo.provider.name) in your browser. \(Self.accessHint)") {
                 Button("Connect") { ceo.connect() }.buttonStyle(.borderedProminent)
             }
         case .connecting:

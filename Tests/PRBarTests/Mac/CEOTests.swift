@@ -3,7 +3,7 @@ import XCTest
 @testable import PRBarCore
 
 final class CEOTests: XCTestCase {
-    private func events(_ line: String) -> [CEOSession.Event] { CEOSession.events(in: Data(line.utf8)) }
+    private func events(_ line: String, _ provider: CEOProvider = .claude) -> [CEOSession.Event] { provider.events(in: Data(line.utf8)) }
 
     func testReadsClaudesStream() {
         XCTAssertEqual(events(#"{"type":"system","subtype":"init","mcp_servers":[{"name":"t3-code","status":"needs-auth"}]}"#), [.tools(status: "needs-auth")])
@@ -282,5 +282,48 @@ final class CEOTests: XCTestCase {
         ceo.openInT3 = OpenChat(place: .t3, agent: "t3:c", title: "Another")
         XCTAssertEqual(ceo.open?.title, "Another", "only that one stays off")
         XCTAssertTrue(OpenChat(place: .prbar, agent: "x", title: "Local", source: "CLI").prompt.contains("outside T3 Code (CLI), so you can't reach it"))
+    }
+
+    func testReadsCodexsStream() {
+        XCTAssertEqual(events(#"{"type":"thread.started","thread_id":"abc"}"#, .codex), [.session("abc"), .tools(status: "connected")])
+        XCTAssertEqual(events(#"{"type":"item.completed","item":{"id":"1","type":"agent_message","text":"Let me look","phase":"commentary"}}"#, .codex), [])
+        XCTAssertEqual(events(#"{"type":"item.completed","item":{"id":"2","type":"agent_message","text":"Done"}}"#, .codex), [.reply("Done")])
+        XCTAssertEqual(events(#"{"type":"item.started","item":{"id":"3","type":"mcp_tool_call","server":"t3-code","tool":"t3_thread_send","arguments":{"threadId":"a"}}}"#, .codex),
+                       [.toolCall(id: "3", name: "t3_thread_send", input: .init(threadId: "a"))])
+        XCTAssertEqual(events(#"{"type":"item.completed","item":{"id":"3","type":"mcp_tool_call","tool":"t3_thread_send","result":{"content":[{"type":"text","text":"ok"}]},"error":null,"status":"completed"}}"#, .codex),
+                       [.toolResult(id: "3", failed: false, text: "ok")])
+        XCTAssertEqual(events(#"{"type":"item.completed","item":{"id":"3","type":"mcp_tool_call","result":null,"error":{"message":"no"},"status":"failed"}}"#, .codex),
+                       [.toolResult(id: "3", failed: true, text: "")])
+        XCTAssertEqual(events(#"{"type":"turn.failed","error":{"message":"You've hit your usage limit"}}"#, .codex), [.failure("You've hit your usage limit"), .finished])
+        XCTAssertEqual(CEO.actionKind(tool: "t3_thread_send", action: nil), .sent)
+    }
+
+    func testCodexOnlyGetsTheCEOsTools() throws {
+        let look = try CEOProvider.codex.arguments(.look, model: "m", instructions: "Say \"hi\"\n", images: [], server: "http://x/mcp")
+        XCTAssertTrue(look.contains(#"mcp_servers.t3-code.enabled_tools=["t3_thread_list","t3_thread_read","t3_project_list"]"#))
+        XCTAssertTrue(look.contains(#"mcp_servers.t3-code.url="http://x/mcp""#), "no escaped slashes, which TOML doesn't know")
+        XCTAssertTrue(look.contains(#"developer_instructions="Say \"hi\"\n""#))
+        XCTAssertTrue(look.contains("--ephemeral") && look.contains("--ignore-user-config") && look.contains("features.shell_tool=false"))
+        let resumed = try CEOProvider.codex.arguments(.chat(session: "abc", resuming: true), model: "m", instructions: "", images: [URL(fileURLWithPath: "/tmp/a.png")])
+        XCTAssertEqual(Array(resumed.prefix(5)), ["codex", "exec", "resume", "--image", "/tmp/a.png"])
+        XCTAssertEqual(Array(resumed.suffix(2)), ["abc", "-"])
+        XCTAssertFalse(resumed.contains { $0.contains("enabled_tools") })
+    }
+
+    func testSaysWhyAProviderDidNotWork() {
+        XCTAssertNil(CEOProvider.codex.problem(status: 0, killed: false, errors: "WARN noise"))
+        XCTAssertNil(CEOProvider.codex.problem(status: 15, killed: true, errors: ""), "you stopped it")
+        XCTAssertEqual(CEOProvider.codex.problem(status: 1, killed: false, errors: #"WARN reason="authentication required; sign in"\nError: required MCP servers failed to initialize"#), .needsApproval)
+        XCTAssertEqual(CEOProvider.codex.problem(status: 1, killed: false, errors: "Error: required MCP servers failed to initialize"), .unreachable)
+        XCTAssertEqual(CEOProvider.codex.problem(status: 1, killed: false, errors: "2026 WARN x\nError: Not logged in. Run `codex login`."), .other("Codex: Not logged in. Run `codex login`."))
+        XCTAssertEqual(CEOProvider.codex.problem(status: 127, killed: false, errors: "env: codex"), .other(CEOProvider.codex.notInstalled))
+        XCTAssertEqual(T3Connection.codexStatus(in: Data(#"[{"name":"t3-code","auth_status":"not_logged_in"}]"#.utf8)), .needed)
+        XCTAssertEqual(T3Connection.codexStatus(in: Data(#"[{"name":"x"},{"name":"t3-code","auth_status":"o_auth"}]"#.utf8)), .approved)
+    }
+
+    func testCodexModels() {
+        let cache = #"{"models":[{"slug":"b","display_name":"B","visibility":"list","priority":4},{"slug":"h","visibility":"hide","priority":1},{"slug":"gpt-6.3-astra","display_name":"gpt-6.3-astra","visibility":"list","priority":1}]}"#
+        XCTAssertEqual(CEOProvider.codexModels(in: Data(cache.utf8)).map(\.name), ["GPT-6.3 Astra", "B"])
+        XCTAssertEqual(CEOProvider.codexModels(in: Data("{}".utf8)), [])
     }
 }
