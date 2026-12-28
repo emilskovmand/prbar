@@ -85,6 +85,8 @@ struct WorkCard: View {
 private struct AgentFacts: View {
     let linked: Store.LinkedAgent
     var startedByCEO = false
+    /// Off where everything it waits for is listed below.
+    var showsWait = true
 
     var body: some View {
         HStack(spacing: 7) {
@@ -105,7 +107,8 @@ private struct AgentFacts: View {
 
     private var facts: Text {
         let agent = linked.agent
-        let state = switch agent.state {
+        let state: Text? = switch agent.state {
+        case _ where agent.isWaiting && !showsWait: nil
         case .needsYou: Text("Needs you").foregroundStyle(Indicator.needsYou.color)
         case _ where agent.waitingLabel != nil: Text(agent.waitingLabel ?? "").fontWeight(.medium).foregroundStyle(Indicator.watching.color)
         case .working: Text("Working")
@@ -113,10 +116,10 @@ private struct AgentFacts: View {
         case .idle: Text(ending.map { "\($0) \(relativeTime(agent.lastActivity)) ago" } ?? "Idle \(relativeTime(agent.lastActivity))")
         }
         let subagents = agent.runningSubagents
-        let parts = [linked.pr.map { Text("#\($0.number)") }, state,
+        let parts = [linked.pr.map { Text(verbatim: "#\($0.number)") }, state,
                      subagents > 0 ? Text("\(subagents) subagent\(subagents == 1 ? "" : "s")") : nil,
                      startedByCEO ? Text("Started by the CEO") : nil].compactMap { $0 }
-        return parts.dropFirst().reduce(parts[0]) { Text("\($0) · \($1)") }
+        return parts.dropFirst().reduce(parts.first ?? Text("T3 Code")) { Text("\($0) · \($1)") }
     }
 
     private var ending: String? {
@@ -216,7 +219,7 @@ struct WorkViewer: View {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(linked.agent.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                    AgentFacts(linked: linked)
+                    AgentFacts(linked: linked, showsWait: false)
                     if linked.agent.isWaiting { WaitList(waits: linked.agent.waits).padding(.top, 3) }
                 }
                 Spacer()

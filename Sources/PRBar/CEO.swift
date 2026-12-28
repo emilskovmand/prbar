@@ -748,8 +748,12 @@ final class CEO: ObservableObject {
             guard let pr = wait.pr else { return "  \(wait.label)." }
             var line = "  \(wait.label)\(pr.title.map { " (\($0))" } ?? ""), \(pr.isOwn ? "its own pull request" : "a pull request that isn't its own")."
             let others = agents.values.filter { $0.id != linked.id && $0.agent.kind == .t3 && $0.pr?.number == pr.number && $0.pr?.repo.lowercased() == pr.repo.lowercased() }
-            if let other = others.min(by: { $0.id < $1.id }) { line += " [\(other.agent.name)](thread:\(other.id.dropFirst(3))) works on that one." }
-            if pr.isReady { line += " Its checks pass and it can be merged, so it seems to wait for the user's go-ahead." }
+            // Whoever is busy with it may still change it, or merge it without you.
+            let busy = others.first { $0.agent.state == .working || $0.agent.state == .watching }
+            if let other = busy ?? others.min(by: { $0.id < $1.id }) {
+                line += " It belongs to [\(other.agent.name)](thread:\(other.id.dropFirst(3))), \(busy == nil ? "which isn't working right now" : "which is working right now")."
+            }
+            if pr.isReady, !pr.isOwn, busy == nil { line += " Its checks pass and it can be merged, so it seems to wait for the user's go-ahead." }
             return line
         }
     }

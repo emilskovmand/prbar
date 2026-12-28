@@ -134,11 +134,14 @@ final class CEOTests: XCTestCase {
         }
         var waiting = makeAgent("t3:a", name: "Follow-up", kind: .t3)
         waiting.waits = [pr(1, own: false), pr(2, own: true)]
-        let agents = ["t3:a": Store.LinkedAgent(agent: waiting, pr: makePR(2)), "t3:b": Store.LinkedAgent(agent: makeAgent("t3:b", name: "Budgets first", kind: .t3), pr: makePR(1))]
+        var agents = ["t3:a": Store.LinkedAgent(agent: waiting, pr: makePR(2)), "t3:b": Store.LinkedAgent(agent: makeAgent("t3:b", name: "Budgets first", kind: .t3), pr: makePR(1))]
         let text = CEO.question(about: ["t3:a": .finished], agents, [:], chat: [])
         XCTAssertTrue(text.contains("Finished its turn, but isn't done."), text)
-        XCTAssertTrue(text.contains("Waiting for #1 (Budgets), a pull request that isn't its own. [Budgets first](thread:b) works on that one. Its checks pass and it can be merged, so it seems to wait for the user's go-ahead."), text)
-        XCTAssertTrue(text.contains("Watching #2 (Budgets), its own pull request."), text)
+        XCTAssertTrue(text.contains("Waiting for #1 (Budgets), a pull request that isn't its own. It belongs to [Budgets first](thread:b), which isn't working right now. Its checks pass and it can be merged, so it seems to wait for the user's go-ahead."), text)
+        XCTAssertTrue(text.contains("Watching #2 (Budgets), its own pull request.\n"), text)
+
+        agents["t3:b"] = Store.LinkedAgent(agent: makeAgent("t3:b", name: "Budgets first", kind: .t3, state: .working), pr: makePR(1))
+        XCTAssertFalse(CEO.question(about: ["t3:a": .finished], agents, [:], chat: []).contains("the user's go-ahead."), "somebody is still working on it")
     }
 
     func testYourInstructionsGoOnTopAndAreKept() throws {
