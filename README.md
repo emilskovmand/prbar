@@ -115,21 +115,20 @@ When built this way, enable **Open at Login** from the gear menu in the panel to
 
 ## Linux and Windows
 
-There is no panel or tray icon for these yet, only a command that prints what the panel would show, once: your PRs worked on from that machine, your review queue and the agents. It reads the same folders in your home folder as on the Mac. On Windows, agents that run inside WSL aren't found, because their files are in WSL's own home folder.
+There is no panel or tray icon for these yet, only the `prbar` command. It lists your PRs worked on from that machine, your review queue and the agents, from the same folders in your home folder as on the Mac:
 
-Both need Swift 6 or newer and an authenticated `gh` CLI. Linux also needs SQLite's headers (`libsqlite3-dev` on Debian and Ubuntu, `sqlite-devel` on Fedora); Windows has its own SQLite. The tests run on Ubuntu 22.04 and Windows Server 2025.
+| Command | What |
+| --- | --- |
+| `prbar --dump` | Prints it once, to read yourself. |
+| `prbar --watch` | Keeps running and prints a line of JSON whenever something changes, for an interface to show. Writing `refresh` to its input reads everything again. It stops when its input closes. |
 
-```sh
-# Linux; the result runs without Swift installed
-swift build -c release --static-swift-stdlib
-.build/release/prbar --dump
-```
+It needs an authenticated `gh` CLI. The PRs it knows to be from this machine are saved in `~/.local/share/prbar` on Linux and in `%LOCALAPPDATA%\prbar` on Windows.
 
-```powershell
-# Windows
-swift build -c release
-.build\release\prbar.exe --dump
-```
+**Linux:** `./scripts/build-linux.sh` builds it with Docker, on a Mac too, into `build/linux-amd64/prbar` (pass `arm64` for ARM machines). Nothing has to be installed where it runs, only glibc 2.35 or newer (Ubuntu 22.04, Debian 12). To build it without Docker, install Swift 6 or newer and SQLite's headers (`libsqlite3-dev` on Debian and Ubuntu, `sqlite-devel` on Fedora) and run `swift build -c release`.
+
+**Agents inside WSL:** run the Linux build inside WSL, with `gh` installed and logged in there. The Windows build doesn't see them: their files are in WSL's own home folder and their processes are Linux ones.
+
+**Agents directly on Windows:** install Swift 6 or newer and run `swift build -c release`, then `.build\release\prbar.exe --dump`.
 
 ## Code layout
 
@@ -140,7 +139,7 @@ swift build -c release
 | `Sources/PRBarCLI` | The `prbar` command for the other systems. Not built on macOS, where the app takes `--dump` itself. |
 | `Tests/PRBarTests` | The tests. Those in `Mac` need the app and run only on macOS. |
 
-GitHub builds and tests every push on Windows (`.github/workflows/windows.yml`). To run the tests on Linux from a Mac with Docker:
+GitHub builds and tests every push on Linux and Windows, and the Linux build inside WSL (`.github/workflows/linux-windows.yml`). To run the tests on Linux from a Mac with Docker:
 
 ```sh
 docker run --rm -v "$PWD":/src:ro swift:6.3-jammy bash -c '

@@ -1,5 +1,6 @@
-# Builds and tests the shared code and the `prbar` command on Windows, which can't be done from a Mac.
-name: Windows
+# Builds and tests the shared code and the `prbar` command on Linux and Windows, and the Linux command
+# inside WSL. The Windows parts can't be done from a Mac.
+name: Linux and Windows
 
 on:
   push:
@@ -9,7 +10,42 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Run the tests
+        run: |
+          docker run --rm -v "$PWD":/src:ro swift:6.3-jammy bash -euc '
+            apt-get update -qq && apt-get install -y -qq libsqlite3-dev rsync >/dev/null
+            rsync -a --exclude .build --exclude .git /src/ /work/ && cd /work && swift test'
+      - run: ./scripts/build-linux.sh amd64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prbar-linux-amd64
+          path: build/linux-amd64/prbar
+
+  wsl:
+    needs: linux
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: prbar-linux-amd64
+          path: linux
+      - name: Install Ubuntu in WSL
+        shell: pwsh
+        run: |
+          wsl.exe --install --distribution Ubuntu-22.04 --no-launch --web-download
+          if ($LASTEXITCODE -ne 0) { throw "installing Ubuntu failed" }
+          wsl.exe -d Ubuntu-22.04 -u root --exec uname -a
+      - shell: pwsh
+        run: python scripts/test-wsl.py Ubuntu-22.04 "$PWD\linux\prbar"
+
+  windows:
     runs-on: windows-2025
     timeout-minutes: 45
     env:

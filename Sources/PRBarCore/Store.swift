@@ -67,8 +67,7 @@ package final class Store: ObservableObject {
     private var branchPRs: Set<String> = []
     /// PRs known to be worked on from this Mac. Saved, so a PR stays listed after its chat and branch are gone.
     private(set) var localPRs: Set<String>
-    private static let localPRsKey = "localPRs"
-    private var defaults: UserDefaults?
+    private var saved: SavedPRs?
     private var t3Chats: [T3Agents.Chat] = []
     /// Claude Code and Codex sessions T3 Code runs, by session id, with the link to their T3 thread.
     var t3ThreadURLs: [String: URL] = [:]
@@ -100,10 +99,10 @@ package final class Store: ObservableObject {
     private var githubBackoff = Backoff(interval: 45, retry: 5, maxDelay: 45)
     private var githubDue = Date.distantPast
 
-    /// Without `defaults`, nothing is remembered between launches.
-    package init(defaults: UserDefaults? = .standard) {
-        self.defaults = defaults
-        localPRs = Set(defaults?.stringArray(forKey: Self.localPRsKey) ?? [])
+    /// Without `saved`, nothing is remembered between launches.
+    package init(saved: SavedPRs? = .standard) {
+        self.saved = saved
+        localPRs = Set(saved?.load() ?? [])
     }
 
     package func start() {
@@ -346,7 +345,7 @@ package final class Store: ObservableObject {
         let keys = Set(rows.filter(isLocal).map(\.id))
         guard keys != localPRs else { return }
         localPRs = keys
-        defaults?.set(keys.sorted(), forKey: Self.localPRsKey)
+        saved?.save(keys.sorted())
     }
 
     /// Active chats on this Mac.
@@ -463,7 +462,7 @@ package final class Store: ObservableObject {
 
     /// Fills the panel with the made-up data in `Demo`, for the README screenshots.
     package func loadDemo() {
-        defaults = nil  // made-up PRs must not replace the remembered ones
+        saved = nil  // made-up PRs must not replace the remembered ones
         prs = Demo.prs
         mergedPRs = Demo.merged
         localAgents = Demo.localAgents
