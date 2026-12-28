@@ -202,4 +202,18 @@ final class CEOTests: XCTestCase {
         pasteboard.setData(Data([1]), forType: .png)
         XCTAssertEqual(CEOImages.images(on: pasteboard), [Data([1])])
     }
+
+    func testDroppedFilesAndPictures() async throws {
+        let dir = try TemporaryDirectory()
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
+                                      hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        let png = bitmap.representation(using: .png, properties: [:])!
+        let file = dir.url.appendingPathComponent("shot.png")
+        try png.write(to: file)
+        // Finder gives the file's address, a browser the picture itself.
+        let fromFinder = NSItemProvider(object: file as NSURL)
+        let fromBrowser = NSItemProvider(item: png as NSData, typeIdentifier: "public.png")
+        let images = await droppedImages([fromFinder, fromBrowser, NSItemProvider(object: "text" as NSString)])
+        XCTAssertEqual(images, [png, png])
+    }
 }

@@ -17,7 +17,10 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
     private var timer: Timer?
     private var clickMonitor: Any?
     private var dragWait: Timer?
-    private var hidesAfterFullScreen = false
+    /// The window's place before it went fullscreen, since closing it there doesn't bring that back.
+    private var normalFrame: NSRect?
+    /// Sliding into or out of fullscreen, when macOS makes another app active for a moment.
+    private var changesFullScreen = false
 
     private lazy var window: NSWindow = {
         // Room for two agents side by side, on a screen that has it.
@@ -50,6 +53,11 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
         // On top of an app in fullscreen, where the menu bar was clicked, instead of sliding to the desktop.
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         NSApp.activate()
+        changesFullScreen = false
+        if let normalFrame, !window.styleMask.contains(.fullScreen) {
+            window.setFrame(normalFrame, display: false)
+            self.normalFrame = nil
+        }
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         setVisible(true)
@@ -66,7 +74,7 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
     /// Hides the window like the menu bar panel. It's only taken off the screen, so it comes back as it
     /// was, and the CEO keeps working. While you approve the CEO in the browser it stays.
     private func clickedOutside() {
-        guard window.isVisible, ceo.connection != .connecting else { return }
+        guard window.isVisible, !changesFullScreen, ceo.connection != .connecting else { return }
         // The click may start dragging an image over here, so wait and see where the mouse is let go.
         guard NSEvent.pressedMouseButtons & 1 == 0 else {
             if dragWait == nil { waitForDrag() }
@@ -94,20 +102,37 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
     private func hide() {
         guard window.isVisible else { return }
         if window.styleMask.contains(.fullScreen) {
-            // It has to leave its own screen first; `windowDidExitFullScreen` hides it then.
-            hidesAfterFullScreen = true
-            window.toggleFullScreen(nil)
+            // Leaving fullscreen the usual way slides to the desktop, away from the app you went to.
+            window.close()
         } else {
             window.orderOut(nil)
         }
         hidden()
     }
 
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        changesFullScreen = true
+        normalFrame = window.frame
+    }
+
+    func windowWillExitFullScreen(_ notification: Notification) { changesFullScreen = true }
+
+    func windowDidEnterFullScreen(_ notification: Notification) { stayInFront() }
+
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { changesFullScreen = false }
+
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { changesFullScreen = false }
+
+    private func stayInFront() {
+        changesFullScreen = false
+        if !NSApp.isActive { NSApp.activate() }
+        window.makeKeyAndOrderFront(nil)
+    }
+
     func windowDidExitFullScreen(_ notification: Notification) {
-        guard hidesAfterFullScreen else { return }
-        hidesAfterFullScreen = false
-        window.orderOut(nil)
-        hidden()
+        guard window.isVisible else { return changesFullScreen = false }
+        normalFrame = nil
+        stayInFront()
     }
 
     private func hidden() {
@@ -495,7 +520,7 @@ private struct CEOChat: View {
 }
 
 /// The pictures in what was dropped on the chat; empty when there are none.
-private func droppedImages(_ providers: [NSItemProvider]) async -> [Data] {
+func droppedImages(_ providers: [NSItemProvider]) async -> [Data] {
     var images: [Data] = []
     for provider in providers {
         // A file from Finder first: its own bytes, not a picture of its icon.
