@@ -303,8 +303,9 @@ enum Markdown {
                 block.setWidth(cellPadding, type: .absoluteValueType, for: .padding, edge: .maxX)
                 block.setWidth(4, type: .absoluteValueType, for: .padding, edge: .minY)
                 block.setWidth(4, type: .absoluteValueType, for: .padding, edge: .maxY)
-                block.verticalAlignment = .topAlignment
-                block.setContentWidth(widths[c] - 2 * cellPadding - 1, type: .absoluteValueType)
+                // Words beside a badge stand on the same line as its name.
+                block.verticalAlignment = .baselineAlignment
+                block.setContentWidth(floor(widths[c]) - 2 * cellPadding - 1, type: .absoluteValueType)
                 if r == 0 { block.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06) }
                 let style = NSMutableParagraphStyle()
                 style.textBlocks = [block]
