@@ -115,20 +115,43 @@ When built this way, enable **Open at Login** from the gear menu in the panel to
 
 ## Linux and Windows
 
-There is no panel or tray icon for these yet, only the `prbar` command. It lists your PRs worked on from that machine, your review queue and the agents, from the same folders in your home folder as on the Mac:
+An early version of PRBar for the system tray. Its panel has the same three tabs as the Mac app, for the PRs worked on from that machine and the agents there. The icon gets an orange dot when an agent needs you and a red one when a PR fails CI or has conflicts; hover it for the counts.
+
+**On Windows it shows the agents that run inside WSL**, since that is where it reads everything, not ones that run directly on Windows. You need:
+
+- WSL with Ubuntu 22.04, Debian 12 or newer
+- `gh` installed inside WSL and logged in there (`gh auth login`)
+
+There are no releases yet. Every run of the [Linux and Windows workflow](https://github.com/emilskovmand/prbar/actions/workflows/linux-windows.yml) has the installers at the bottom of its page: `PRBar-windows` and `PRBar-linux-amd64` (a `.deb`). Neither is signed, so Windows warns before it runs the installer: choose **More info**, then **Run anyway**.
+
+Right-click the icon for its menu, with notifications, **Keep Panel on Top**, **Open at Login** and, with several WSL distributions, which one to read. On Linux the panel opens from that menu too, and GNOME only shows tray icons with an extension such as AppIndicator.
+
+What it doesn't do that the Mac app does:
+
+- Clicking a running Claude Code session doesn't switch to its terminal, and the chat you're looking at isn't marked. A finished one resumes in a new terminal; Codex and T3 Code chats open through their links. Antigravity conversations can't be opened.
+- A PR always opens in a new browser tab.
+- Clicking a notification does nothing, and there is one switch for all of them. Finished agents don't notify.
+- It doesn't update itself.
+
+### The prbar command
+
+The tray app runs `prbar`, which also works by itself on Linux, in WSL and on Windows:
 
 | Command | What |
 | --- | --- |
-| `prbar --dump` | Prints it once, to read yourself. |
+| `prbar --dump` | Prints your PRs, review queue and agents once, to read yourself. |
 | `prbar --watch` | Keeps running and prints a line of JSON whenever something changes: the whole state, or something to notify about. Writing `refresh` to its input reads everything again. It stops when its input closes. |
+| `prbar --demo` | Prints one such line with made-up PRs and agents. |
 
-It needs an authenticated `gh` CLI. The PRs it knows to be from this machine are saved in `~/.local/share/prbar` on Linux and in `%LOCALAPPDATA%\prbar` on Windows.
+The PRs it knows to be from this machine are saved in `~/.local/share/prbar` on Linux and in `%LOCALAPPDATA%\prbar` on Windows.
 
-**Linux:** `./scripts/build-linux.sh` builds it with Docker, on a Mac too, into `build/linux-amd64/prbar` (pass `arm64` for ARM machines). Nothing has to be installed where it runs, only glibc 2.35 or newer (Ubuntu 22.04, Debian 12). To build it without Docker, install Swift 6 or newer and SQLite's headers (`libsqlite3-dev` on Debian and Ubuntu, `sqlite-devel` on Fedora) and run `swift build -c release`.
+**Linux and WSL:** `./scripts/build-linux.sh` builds it with Docker, on a Mac too, into `build/linux-amd64/prbar` (pass `arm64` for ARM machines). Nothing has to be installed where it runs, only glibc 2.35 or newer. To build it without Docker, install Swift 6 or newer and SQLite's headers (`libsqlite3-dev` on Debian and Ubuntu, `sqlite-devel` on Fedora) and run `swift build -c release`.
 
-**Agents inside WSL:** run the Linux build inside WSL, with `gh` installed and logged in there. The Windows build doesn't see them: their files are in WSL's own home folder and their processes are Linux ones.
+**Windows:** install Swift 6 or newer and run `swift build -c release`, then `.build\release\prbar.exe --dump`. This one reads the agents that run directly on Windows, not the ones in WSL.
 
-**Agents directly on Windows:** install Swift 6 or newer and run `swift build -c release`, then `.build\release\prbar.exe --dump`.
+### Building the tray app
+
+It's a [Tauri](https://tauri.app) app in `tray`, and needs Rust and Node. Put the Linux `prbar` in `tray/src-tauri/engine/prbar` first, on Windows too, then run `npm ci` and `npm run build` in `tray`. On Linux it also needs `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev` and `librsvg2-dev`.
 
 ## Code layout
 
@@ -137,9 +160,10 @@ It needs an authenticated `gh` CLI. The PRs it knows to be from this machine are
 | `Sources/PRBarCore` | Reads GitHub and the agents' files, links them, and holds what the panel shows. Also built for Linux and Windows, so nothing here may need AppKit or SwiftUI outside `#if os(macOS)`. |
 | `Sources/PRBar` | The macOS menu bar app. Built only on macOS. |
 | `Sources/PRBarCLI` | The `prbar` command for the other systems. Not built on macOS, where the app takes `--dump` itself. |
+| `tray` | The tray app for Linux and Windows. `ui` is the panel, and `ui/rules.js` holds what its rows say, which has to stay like the Mac app's `PanelView.swift`. |
 | `Tests/PRBarTests` | The tests. Those in `Mac` need the app and run only on macOS. |
 
-GitHub builds and tests every push on Linux and Windows, and the Linux build inside WSL (`.github/workflows/linux-windows.yml`). To run the tests on Linux from a Mac with Docker:
+GitHub builds and tests every push on Linux and Windows, including the installed Windows app with WSL (`.github/workflows/linux-windows.yml`). To run the tests on Linux from a Mac with Docker:
 
 ```sh
 docker run --rm -v "$PWD":/src:ro swift:6.3-jammy bash -c '
