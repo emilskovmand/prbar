@@ -128,6 +128,19 @@ final class CEOTests: XCTestCase {
         }
     }
 
+    func testTheQuestionSaysWhatAnAgentWaitsFor() {
+        func pr(_ number: Int, own: Bool) -> AgentWait {
+            AgentWait(.pullRequest(.init(repo: "Acme/shop", number: number, title: "Budgets", url: URL(string: "https://github.com/acme/shop/pull/\(number)")!, isOwn: own, isReady: !own)))
+        }
+        var waiting = makeAgent("t3:a", name: "Follow-up", kind: .t3)
+        waiting.waits = [pr(1, own: false), pr(2, own: true)]
+        let agents = ["t3:a": Store.LinkedAgent(agent: waiting, pr: makePR(2)), "t3:b": Store.LinkedAgent(agent: makeAgent("t3:b", name: "Budgets first", kind: .t3), pr: makePR(1))]
+        let text = CEO.question(about: ["t3:a": .finished], agents, [:], chat: [])
+        XCTAssertTrue(text.contains("Finished its turn, but isn't done."), text)
+        XCTAssertTrue(text.contains("Waiting for #1 (Budgets), a pull request that isn't its own. [Budgets first](thread:b) works on that one. Its checks pass and it can be merged, so it seems to wait for the user's go-ahead."), text)
+        XCTAssertTrue(text.contains("Watching #2 (Budgets), its own pull request."), text)
+    }
+
     func testYourInstructionsGoOnTopAndAreKept() throws {
         XCTAssertEqual(CEOInstructions.full(yours: " \n"), CEOInstructions.standard)
         XCTAssertTrue(CEOInstructions.full(yours: "Answer in Danish.").hasPrefix(CEOInstructions.standard))

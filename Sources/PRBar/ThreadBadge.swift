@@ -7,7 +7,7 @@ final class Threads: ObservableObject {
     static let shared = Threads()
 
     /// How the open threads are doing, by thread id. One that isn't here is settled, archived or gone.
-    @Published private(set) var states: [String: AgentState] = [:]
+    @Published private(set) var states: [String: Indicator] = [:]
     /// Their titles; `version` changes with them, since they decide what's drawn as a badge.
     private(set) var titles: [String: String] = [:]
     private(set) var version = 0
@@ -15,10 +15,10 @@ final class Threads: ObservableObject {
     @Published var opening: String?
 
     func update(_ agents: [Agent]) {
-        var states: [String: AgentState] = [:], titles: [String: String] = [:]
+        var states: [String: Indicator] = [:], titles: [String: String] = [:]
         for agent in agents where agent.kind == .t3 && agent.id.hasPrefix("t3:") {
             let id = String(agent.id.dropFirst(3))
-            states[id] = agent.state
+            states[id] = Indicator(agent)
             titles[id] = agent.name
         }
         if titles != self.titles {
@@ -153,7 +153,7 @@ private enum BadgeLook {
 
     static func fill(isOpen: Bool) -> NSColor { NSColor.labelColor.withAlphaComponent(isOpen ? 0.1 : 0.05) }
     static func text(isOpen: Bool) -> NSColor { isOpen ? .labelColor : .secondaryLabelColor }
-    static func dot(_ state: AgentState?) -> NSColor { state.map { Indicator($0).nsColor } ?? .tertiaryLabelColor }
+    static func dot(_ state: Indicator?) -> NSColor { state?.nsColor ?? .tertiaryLabelColor }
 }
 
 /// A thread's name as one piece in a text: it moves to the next line whole, and is shortened when it's wider than one.

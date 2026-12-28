@@ -111,7 +111,7 @@ package final class T3Agents {
             let nativeIDs = Set((decode([String?].self, text(12)) ?? []).compactMap { $0 })
             let listed = sqlite3_column_int(statement, 6) != 0
             var status = T3Status(hasRequest: sqlite3_column_int(statement, 10) != 0 || subagentRequests.contains(id), run: text(11))
-            if listed { addWaits(to: &status, threadID: id, pullRequests: text(8), db) }
+            let waits = listed ? addWaits(to: &status, threadID: id, pullRequests: text(8), db) : []
             let state = status.state
 
             var agent = Agent(
@@ -124,6 +124,13 @@ package final class T3Agents {
                 worktree: worktree.map(folderName)
             )
             agent.project = text(13)
+            agent.waits = waits
+            agent.ending = switch text(11) {
+            case "completed": .done
+            case "failed": .failed
+            case "interrupted", "cancelled": .stopped
+            default: nil
+            }
             chats.append(Chat(agent: agent, listed: listed, nativeSessionIDs: nativeIDs))
         }
         return chats
@@ -150,12 +157,12 @@ package final class T3Agents {
     }
 
     /// What the thread waits for: other threads during its turn, or its own background work after it.
-    private func addWaits(to status: inout T3Status, threadID: String, pullRequests: String?, _ db: OpaquePointer?) {
+    private func addWaits(to status: inout T3Status, threadID: String, pullRequests: String?, _ db: OpaquePointer?) -> [AgentWait] {
         if status.run == "running" {
             status.waitsForThreads = waitsForThreads(threadID, db)
-            return
+            return status.waitsForThreads ? [AgentWait(.thread)] : []
         }
-        guard T3Status.canHaveBackground(run: status.run) else { return }
+        guard T3Status.canHaveBackground(run: status.run) else { return [] }
 
         var tasks: [T3Status.BackgroundTask] = []
         let stored = rows(db, """
@@ -179,17 +186,22 @@ package final class T3Agents {
             tasks.append(T3Status.BackgroundTask(taskId: item[1], kind: item[0] == "subagent" ? "subagent" : "background_task"))
         }
 
-        // A watched pull request holds the thread while its checks run.
+        var waits = tasks.filter(\.holdsThread).map { AgentWait($0.kind == "subagent" ? .subagent : .job) }
+        // A watched pull request holds the thread while its checks run. After that T3 doesn't count it as
+        // working, but still wakes it when something happens to the pull request.
         for link in decode([WatchedPR].self, pullRequests) ?? [] where link.isWatched {
+            if let pr = link.pr { waits.append(AgentWait(.pullRequest(pr))) }
             tasks.append(T3Status.BackgroundTask(kind: "monitor", awaited: link.watch?.checksPending != false))
         }
         status.background = tasks
-        guard tasks.contains(where: \.holdsThread) else { return }
+        waits = waits.enumerated().sorted { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }.map(\.element)
+        guard tasks.contains(where: \.holdsThread) else { return waits }
         status.hasOpenPlan = !rows(db, """
             SELECT 1 FROM orchestration_v2_projection_plans plan
             JOIN orchestration_v2_projection_threads thread ON thread.thread_id = plan.thread_id
             WHERE plan.thread_id = ? AND plan.kind = 'proposed_plan' AND plan.status = 'active' AND thread.interaction_mode = 'plan'
             """, [threadID]).isEmpty
+        return waits
     }
 
     private func waitsForThreads(_ threadID: String, _ db: OpaquePointer?) -> Bool {
@@ -209,12 +221,27 @@ package final class T3Agents {
 
     private struct WatchedPR: Decodable {
         struct Watch: Decodable { let checksPending: Bool? }
-        struct Snapshot: Decodable { let state: String? }
+        struct Snapshot: Decodable {
+            let state, title, checksState, mergeability, reviewDecision: String?
+            let isDraft: Bool?
+        }
+        let repository: String?
+        let number: Int?
+        let url: URL?
         let source: String?
         let watch: Watch?
         let snapshot: Snapshot?
 
         var isWatched: Bool { watch != nil && source != "stack-dismissed" && snapshot?.state != "merged" }
+
+        /// While it's open: there's nothing to wait for after that.
+        var pr: AgentWait.PR? {
+            guard let repository, let number, let url, snapshot?.state.map({ $0 == "open" }) ?? true else { return nil }
+            let review = snapshot?.reviewDecision?.lowercased()
+            let isReady = snapshot?.isDraft == false && snapshot?.checksState == "passing" && snapshot?.mergeability == "mergeable"
+                && watch?.checksPending != true && review != "changes_requested" && review != "review_required"
+            return AgentWait.PR(repo: repository, number: number, title: snapshot?.title, url: url, isOwn: source == "created", isReady: isReady)
+        }
     }
 
     /// Every row's columns as text. A query this T3 version can't answer gives none.

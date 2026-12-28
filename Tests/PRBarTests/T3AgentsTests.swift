@@ -135,6 +135,35 @@ final class T3AgentsTests: XCTestCase {
         XCTAssertEqual(try state(after: watch(false)), .idle)
     }
 
+    /// T3 doesn't count a thread as working once the checks are done, but it still waits.
+    func testSaysWhatAThreadWaitsFor() throws {
+        func link(_ number: Int, _ source: String, state: String = "open", draft: Bool = false, pending: Bool = false) -> String {
+            """
+            {"repository": "a/b", "number": \(number), "url": "https://github.com/a/b/pull/\(number)", "source": "\(source)",
+             "snapshot": {"state": "\(state)", "title": "PR \(number)", "isDraft": \(draft), "checksState": "passing", "mergeability": "mergeable", "reviewDecision": null},
+             "watch": {"checksPending": \(pending)}}
+            """
+        }
+        func agent(_ links: String..., run: String = "completed") throws -> Agent? {
+            try execute("UPDATE orchestration_v2_projection_runs SET status = '\(run)'")
+            try execute("UPDATE orchestration_v2_projection_threads SET payload_json = '{\"pullRequests\": [\(links.joined(separator: ","))]}' WHERE thread_id = 'parent-uuid'")
+            return T3Agents(stateDirectory: dir).poll().chats.first?.agent
+        }
+        let both = try agent(link(2, "created", draft: true), link(1, "agent"))
+        XCTAssertEqual(both?.state, .idle)
+        XCTAssertEqual(both?.waits.map(\.label), ["Waiting for #1", "Watching #2"], "the one that isn't its own first")
+        XCTAssertEqual(both?.waits.compactMap(\.pr?.isReady), [true, false])
+        XCTAssertEqual(both?.waitingLabel, "Waiting for #1")
+
+        let checking = try agent(link(1, "agent", pending: true))
+        XCTAssertEqual(checking?.state, .watching)
+        XCTAssertEqual(checking?.waits.first?.pr?.isReady, false)
+        XCTAssertNil(try agent(link(1, "agent", state: "merged"), link(2, "created", state: "closed"))?.waitingLabel)
+        XCTAssertNil(try agent(link(1, "agent"), run: "running")?.waitingLabel, "working comes first")
+        XCTAssertNil(try agent(link(1, "agent"), run: "failed")?.waitingLabel, "so does a failure")
+        XCTAssertEqual(try agent(run: "completed")?.ending, .done)
+    }
+
     func testWaitingForOtherThreadsIsWatching() throws {
         try execute("INSERT INTO orchestration_v2_projection_turn_items VALUES ('parent-uuid', 'r1', 'dynamic_tool', 'running', '{\"toolName\": \"mcp__t3-code__t3_thread_wait\"}')")
         XCTAssertEqual(try state(), .watching)

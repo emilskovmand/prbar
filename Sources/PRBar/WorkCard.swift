@@ -28,7 +28,7 @@ struct WorkCard: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Circle().fill(Indicator(agent.state).color).frame(width: 9, height: 9).accessibilityHidden(true)
+                    Circle().fill(Indicator(agent).color).frame(width: 9, height: 9).accessibilityHidden(true)
                     Text(agent.name).font(.system(size: 15, weight: .medium)).lineLimit(1)
                     Spacer(minLength: 4)
                     if let waiting = summary.waiting {
@@ -94,7 +94,7 @@ private struct AgentFacts: View {
                     Text(project).fontWeight(.medium).truncationMode(.tail).frame(minWidth: 24, alignment: .leading).help(project)
                     Text(" · ").fixedSize()
                 }
-                Text(facts.joined(separator: " · ")).layoutPriority(1)
+                facts.layoutPriority(1)
             }
             .foregroundStyle(.secondary)
             ForEach(linked.pr.map(problemTags) ?? [], id: \.self) { TagLabel(tag: $0).layoutPriority(1) }
@@ -103,18 +103,29 @@ private struct AgentFacts: View {
         .lineLimit(1)
     }
 
-    private var facts: [String] {
+    private var facts: Text {
         let agent = linked.agent
         let state = switch agent.state {
-        case .needsYou: "Needs you"
-        case .working: "Working"
-        case .watching: "Watching"
-        case .idle: "Idle \(relativeTime(agent.lastActivity))"
+        case .needsYou: Text("Needs you").foregroundStyle(Indicator.needsYou.color)
+        case _ where agent.waitingLabel != nil: Text(agent.waitingLabel ?? "").fontWeight(.medium).foregroundStyle(Indicator.watching.color)
+        case .working: Text("Working")
+        case .watching: Text("Watching")
+        case .idle: Text(ending.map { "\($0) \(relativeTime(agent.lastActivity)) ago" } ?? "Idle \(relativeTime(agent.lastActivity))")
         }
         let subagents = agent.runningSubagents
-        return [linked.pr.map { "#\($0.number)" }, state,
-                subagents > 0 ? "\(subagents) subagent\(subagents == 1 ? "" : "s")" : nil,
-                startedByCEO ? "Started by the CEO" : nil].compactMap { $0 }
+        let parts = [linked.pr.map { Text("#\($0.number)") }, state,
+                     subagents > 0 ? Text("\(subagents) subagent\(subagents == 1 ? "" : "s")") : nil,
+                     startedByCEO ? Text("Started by the CEO") : nil].compactMap { $0 }
+        return parts.dropFirst().reduce(parts[0]) { Text("\($0) · \($1)") }
+    }
+
+    private var ending: String? {
+        switch linked.agent.ending {
+        case .done: "Done"
+        case .failed: "Failed"
+        case .stopped: "Stopped"
+        case nil: nil
+        }
     }
 }
 
@@ -149,6 +160,34 @@ private struct AgentRequest: View {
     }
 }
 
+/// In an agent's large view: everything it waits for or watches, with the pull requests to click on.
+private struct WaitList: View {
+    let waits: [AgentWait]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(waits.enumerated()), id: \.offset) { _, wait in
+                if let pr = wait.pr {
+                    Button { Browser.open(pr.url, activate: true) } label: {
+                        HStack(spacing: 6) {
+                            Text(wait.label).fontWeight(.medium).foregroundStyle(Indicator.watching.color).fixedSize()
+                            if let title = pr.title { Text(title).foregroundStyle(.secondary).truncationMode(.tail) }
+                            if pr.isReady { TagLabel(tag: Tag(text: "Ready to merge", color: .green)).fixedSize() }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open #\(pr.number) on GitHub")
+                } else {
+                    Text(wait.label).fontWeight(.medium).foregroundStyle(Indicator.watching.color)
+                }
+            }
+        }
+        .font(.system(size: 12.5))
+        .lineLimit(1)
+    }
+}
+
 /// One agent's recent screenshots, large, with its last words. ← and → go through them.
 struct WorkViewer: View {
     let linked: Store.LinkedAgent
@@ -178,6 +217,7 @@ struct WorkViewer: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(linked.agent.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                     AgentFacts(linked: linked)
+                    if linked.agent.isWaiting { WaitList(waits: linked.agent.waits).padding(.top, 3) }
                 }
                 Spacer()
                 Button("Open Chat") { ChatOpener.open(linked.agent) }.help(ChatOpener.destination(for: linked.agent))

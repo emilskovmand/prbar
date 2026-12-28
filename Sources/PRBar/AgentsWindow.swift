@@ -289,6 +289,8 @@ struct AgentsView: View {
                 case .idle: idle.append(linked)
                 }
             }
+            // One that waits isn't done, so it comes before those that are.
+            idle = idle.filter(\.agent.isWaiting) + idle.filter { !$0.agent.isWaiting }
         }
     }
 

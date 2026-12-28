@@ -95,11 +95,24 @@ package struct Agent: Equatable {
     /// Subagents worth showing: the running ones, the ones that just finished, and their parents.
     package var subagents: [Subagent] = []
     package var finishedSubagents = 0       // every subagent of the session that isn't running any more
+    /// T3 Code: what goes on, or holds it up, after its turn. What it mostly waits for comes first.
+    package var waits: [AgentWait] = []
+    /// T3 Code: how its last turn ended.
+    package var ending: Ending? = nil
+
+    package enum Ending { case done, failed, stopped }
 
     /// The project it works on: as T3 Code calls it, or else its repository's or folder's name.
     package var projectTitle: String? { project ?? cwd.map(projectName(of:)) }
 
     package var runningSubagents: Int { subagents.filter(\.running).count }
+
+    /// Its turn is over, but it goes on by itself once something else is done. T3 Code doesn't count it as
+    /// working when that's a pull request whose checks are finished, and neither does PRBar.
+    package var isWaiting: Bool { !waits.isEmpty && (state == .watching || state == .idle && ending != .failed) }
+
+    /// "Waiting for #4145", for one that waits.
+    package var waitingLabel: String? { isWaiting ? waits.first?.label : nil }
 
     /// The same session as T3 Code runs it: it opens at its T3 thread instead of a terminal.
     package func hostedByT3(at url: URL) -> Agent {
@@ -108,6 +121,45 @@ package struct Agent: Equatable {
         agent.source = "T3 Code"
         agent.openURL = url
         return agent
+    }
+}
+
+/// Something an agent waits for after its turn, or that it keeps an eye on.
+package struct AgentWait: Equatable {
+    package struct PR: Equatable {
+        package let repo: String
+        package let number: Int
+        package let title: String?
+        package let url: URL
+        /// The agent opened it itself, so it watches it rather than waits for it.
+        package let isOwn: Bool
+        /// Open, with its checks passed and nothing against merging it: somebody has to say go.
+        package let isReady: Bool
+    }
+
+    package enum Kind: Equatable { case pullRequest(PR), job, subagent, thread }
+
+    package let kind: Kind
+
+    package init(_ kind: Kind) { self.kind = kind }
+
+    package var pr: PR? { if case .pullRequest(let pr) = kind { pr } else { nil } }
+
+    package var label: String {
+        switch kind {
+        case .pullRequest(let pr): "\(pr.isOwn ? "Watching" : "Waiting for") #\(pr.number)"
+        case .job: "Waiting for a background job"
+        case .subagent: "Waiting for a subagent"
+        case .thread: "Waiting for another thread"
+        }
+    }
+
+    /// Another's pull request holds an agent up the most; its own is only watched for what happens to it.
+    var rank: Int {
+        switch kind {
+        case .pullRequest(let pr): pr.isOwn ? 2 : 0
+        case .job, .subagent, .thread: 1
+        }
     }
 }
 

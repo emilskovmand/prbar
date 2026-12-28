@@ -255,6 +255,9 @@ enum Indicator {
     /// Symbols with a glyph inside the circle (✗, pencil), which needs a second color to show.
     var hasGlyph: Bool { self == .passing || self == .failing }
 
+    /// Where there's room to say what it waits for, an agent that waits looks different from one that's done.
+    init(_ agent: Agent) { self = agent.isWaiting ? .watching : Indicator(agent.state) }
+
     init(_ state: AgentState) {
         switch state {
         case .needsYou: self = .needsYou
