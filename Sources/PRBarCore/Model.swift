@@ -55,7 +55,7 @@ package struct ReviewPR: Identifiable, Equatable {
     }
 }
 
-package enum AgentState: Int, Comparable {
+package enum AgentState: Int, Comparable, Codable {
     case needsYou = 0, working, watching, idle
 
     package static func < (a: AgentState, b: AgentState) -> Bool { a.rawValue < b.rawValue }

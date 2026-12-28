@@ -127,7 +127,12 @@ final class CEO: ObservableObject {
     private var current: [Message] = []
     private let imageFiles: CEOImages
     private var typedAt = Date.distantPast
-    private var watch = CEOWatch()
+    private var watch = CEOWatch() { didSet { if watch != oldValue { saveWatch() } } }
+    /// Where `watch` is kept, so an update or a crash doesn't lose an agent that just stopped.
+    private let watchFile: URL?
+    private var watchSeen = Date.distantPast
+    /// After being away longer than this, what stopped in the meantime is old news.
+    static let awayLimit: TimeInterval = 3600
     private var agents: [String: Store.LinkedAgent] = [:]
     /// A look at agents that stopped, while it runs.
     private var look: CEOSession?
@@ -145,6 +150,7 @@ final class CEO: ObservableObject {
     /// Without a `file`, the chat isn't kept.
     init(file: URL? = ceoFolder.appendingPathComponent("chat.json"), chat: Chat? = nil) {
         self.file = file
+        watchFile = file?.deletingLastPathComponent().appendingPathComponent("watch.json")
         imageFiles = CEOImages(folder: (file?.deletingLastPathComponent() ?? FileManager.default.temporaryDirectory).appendingPathComponent("images"))
         instructions = file.map { CEOInstructions.load(from: $0.deletingLastPathComponent()) } ?? ""
         let saved = file.flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode(Chat.self, from: $0) }
@@ -155,6 +161,18 @@ final class CEO: ObservableObject {
         self.chat = current
         provider = picked
         model = Self.savedModel(for: picked)
+        if let watchFile, let saved = (try? FileManager.default.attributesOfItem(atPath: watchFile.path))?[.modificationDate] as? Date,
+           -saved.timeIntervalSinceNow < Self.awayLimit, let data = try? Data(contentsOf: watchFile),
+           var left = try? JSONDecoder().decode(CEOWatch.self, from: data) {
+            left.resume()
+            watch = left
+        }
+    }
+
+    private func saveWatch() {
+        guard let watchFile, let data = try? JSONEncoder().encode(watch) else { return }
+        try? FileManager.default.createDirectory(at: watchFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        do { try data.write(to: watchFile, options: .atomic) } catch { NSLog("PRBar: couldn't save which agents stopped: \(error)") }
     }
 
     private static func savedModel(for provider: CEOProvider) -> CEOProvider.Model {
@@ -435,10 +453,16 @@ final class CEO: ObservableObject {
     }
 
     func tick(now: Date = Date()) {
+        // Its time says when PRBar was last here, also when nothing changed.
+        if let watchFile, now.timeIntervalSince(watchSeen) > 60 {
+            watchSeen = now
+            try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: watchFile.path)
+        }
         checkOutcomes()
         // Until you have used the CEO, nothing is asked or set up for it.
         guard isOn, chat.begun || UserDefaults.standard.bool(forKey: Self.usedKey) else {
             _ = watch.take()
+            watch.asked()
             return
         }
         if connection == .unknown || connection == .unreachable {
@@ -454,9 +478,11 @@ final class CEO: ObservableObject {
     }
 
     private func startLook() {
-        let stopped = watch.take()
-        looking = true
+        // Settled or archived since, which leaves nothing to ask.
         let agents = agents
+        let stopped = watch.take().filter { agents[$0.key] != nil }
+        guard !stopped.isEmpty else { return watch.asked() }
+        looking = true
         let threads = stopped.keys.map { String($0.dropFirst(3)) }
         queue.async { [weak self, work] in
             let summaries = (try? work.summaries(threads)) ?? [:]
@@ -477,7 +503,7 @@ final class CEO: ObservableObject {
             looking = false
             if complete, problem == nil {
                 lookBackoff.succeeded()
-                if let text = answer, let written = Self.messageToYou(text) { message = CEONews(answer: written, about: watched) }
+                if let text = answer, let written = Self.messageToYou(text) { message = CEONews(answer: written, about: watched) } else { watch.asked() }
                 deliver()
             } else {
                 // Tried again later, less and less often. Nothing you wrote is lost, so it isn't shown in the chat.
@@ -548,6 +574,7 @@ final class CEO: ObservableObject {
                 guard let ready, self.message == waiting, !self.working, !self.isTyping else { return }
                 self.message = nil
                 self.receive(ready)
+                self.watch.asked()
             }
         }
     }
