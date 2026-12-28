@@ -20,7 +20,7 @@ final class T3AgentsTests: XCTestCase {
 
         let now = isoFormatter.string(from: Date())
         try execute("""
-            CREATE TABLE projection_projects (project_id TEXT, workspace_root TEXT, deleted_at TEXT, archived_at TEXT);
+            CREATE TABLE projection_projects (project_id TEXT, workspace_root TEXT, deleted_at TEXT, archived_at TEXT, title TEXT);
             CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, project_id TEXT, title TEXT, updated_at TEXT,
                 payload_json TEXT, deleted_at TEXT, archived_at TEXT, active_provider_thread_id TEXT, interaction_mode TEXT);
             CREATE TABLE orchestration_v2_projection_runtime_requests (thread_id TEXT, status TEXT, kind TEXT);
@@ -29,7 +29,7 @@ final class T3AgentsTests: XCTestCase {
                 provider_thread_id TEXT);
             CREATE TABLE orchestration_v2_projection_turn_items (thread_id TEXT, run_id TEXT, type TEXT, status TEXT, payload_json TEXT);
             CREATE TABLE orchestration_v2_projection_plans (thread_id TEXT, kind TEXT, status TEXT);
-            INSERT INTO projection_projects VALUES ('p1', '/tmp/app', NULL, NULL);
+            INSERT INTO projection_projects VALUES ('p1', '/tmp/app', NULL, NULL, 'Shop');
             INSERT INTO orchestration_v2_projection_threads VALUES
                 ('parent-uuid', 'p1', 'Fix the sync job', '\(now)', '{"branch": "bli-1234-sync"}', NULL, NULL, 'pt1', 'default'),
                 ('\(delegatedThread)', 'p1', 'Delegated review', '\(now)',
@@ -64,6 +64,7 @@ final class T3AgentsTests: XCTestCase {
         XCTAssertEqual(snapshot.chats.map(\.agent.name), ["Fix the sync job"])
         let chat = snapshot.chats[0]
         XCTAssertEqual(chat.agent.state, .working)
+        XCTAssertEqual(chat.agent.projectTitle, "Shop", "as T3 Code calls it, not the folder")
         XCTAssertEqual(chat.agent.ticket, "bli-1234")
         XCTAssertEqual(chat.nativeSessionIDs, ["session-parent"])
         XCTAssertEqual(chat.agent.openURL?.absoluteString, "t3code://threads/\(environment)/parent-uuid")

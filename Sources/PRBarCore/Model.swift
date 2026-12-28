@@ -86,6 +86,8 @@ package struct Agent: Equatable {
     package var running = true
     package var cwd: String? = nil
     package var worktree: String? = nil     // the git worktree folder the agent works in, e.g. "bli-1599"
+    /// The project's name in T3 Code; `projectTitle` has one for every agent.
+    package var project: String? = nil
     package var tty: String? = nil          // e.g. /dev/ttys002
     package var hostApp: URL? = nil         // the app the session runs in (iTerm, Terminal, Cursor, Claude…)
     package var searchTitle: String? = nil  // Antigravity: the title its conversation search finds the chat by
@@ -93,6 +95,9 @@ package struct Agent: Equatable {
     /// Subagents worth showing: the running ones, the ones that just finished, and their parents.
     package var subagents: [Subagent] = []
     package var finishedSubagents = 0       // every subagent of the session that isn't running any more
+
+    /// The project it works on: as T3 Code calls it, or else its repository's or folder's name.
+    package var projectTitle: String? { project ?? cwd.map(projectName(of:)) }
 
     package var runningSubagents: Int { subagents.filter(\.running).count }
 
@@ -155,8 +160,22 @@ func worktreeName(containing path: String) -> String? {
     return nil
 }
 
+private let projectNames: NSCache<NSString, NSString> = {
+    let names = NSCache<NSString, NSString>()
+    names.countLimit = 500
+    return names
+}()
+
 /// The name of the project a folder belongs to: the main checkout's, also for a worktree of it.
 package func projectName(of folder: String) -> String {
+    // Asked for on every redraw, and it doesn't change.
+    if let known = projectNames.object(forKey: folder as NSString) { return known as String }
+    let name = findProjectName(of: folder)
+    projectNames.setObject(name as NSString, forKey: folder as NSString)
+    return name
+}
+
+private func findProjectName(of folder: String) -> String {
     var dir = URL(fileURLWithPath: folder).standardizedFileURL
     while dir.path != "/" {
         let git = dir.appendingPathComponent(".git")

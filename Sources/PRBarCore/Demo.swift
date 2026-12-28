@@ -35,9 +35,11 @@ package enum Demo {
 
     private static func agent(_ kind: Agent.Kind, _ source: String, _ name: String, _ state: AgentState,
                               ago: TimeInterval, pr: Int?, worktree: String? = nil, edited: Bool = false) -> Agent {
-        Agent(id: name, kind: kind, source: source, name: name, state: state, detail: nil,
+        var agent = Agent(id: name, kind: kind, source: source, name: name, state: state, detail: nil,
               lastActivity: Date(timeIntervalSinceNow: -ago), prRepo: pr == nil ? nil : repo, prNumber: pr,
               branches: [], ticket: nil, openURL: nil, resumeCommand: nil, worktree: worktree, hasCodeChanges: edited)
+        agent.project = "shop"
+        return agent
     }
 
     private static func sub(_ id: String, _ name: String, parent: String? = nil, type: String? = nil,

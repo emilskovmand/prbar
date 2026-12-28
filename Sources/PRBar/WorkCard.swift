@@ -59,26 +59,35 @@ struct WorkCard: View {
                         .padding(7)
                 }
         } else {
-            Text(summary.latest.map(markdown) ?? "")
-                .font(.system(size: 14))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.leading)
-                .lineLimit(18)
+            // The card is a button, so the text doesn't take the click.
+            MessageText(text: summary.latest ?? "")
+                .allowsHitTesting(false)
                 .padding(16)
                 .frame(maxWidth: .infinity, minHeight: 130, alignment: .topLeading)
+                .frame(maxHeight: 380, alignment: .top)
+                .fixedSize(horizontal: false, vertical: true)
+                .clipped()
         }
     }
 }
 
-/// "#418 · Working · 2 subagents", and the PR's problems.
+/// "shop · #418 · Working · 2 subagents", and the PR's problems.
 private struct AgentFacts: View {
     let linked: Store.LinkedAgent
     var startedByCEO = false
 
     var body: some View {
         HStack(spacing: 7) {
-            Text(facts.joined(separator: " · ")).foregroundStyle(.secondary)
-            ForEach(linked.pr.map(problemTags) ?? [], id: \.self) { TagLabel(tag: $0) }
+            HStack(spacing: 0) {
+                if let project = linked.agent.projectTitle {
+                    // Shortened first when there's little room.
+                    Text(project).fontWeight(.medium).truncationMode(.tail).frame(minWidth: 24, alignment: .leading).help(project)
+                    Text(" · ").fixedSize()
+                }
+                Text(facts.joined(separator: " · ")).layoutPriority(1)
+            }
+            .foregroundStyle(.secondary)
+            ForEach(linked.pr.map(problemTags) ?? [], id: \.self) { TagLabel(tag: $0).layoutPriority(1) }
         }
         .font(.system(size: 12.5))
         .lineLimit(1)
@@ -151,16 +160,18 @@ struct WorkViewer: View {
             }
             AgentRequest(summary: summary)
             if let shot {
-                ShotImage(shot: shot, pixels: 2400).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Button { ImageViewer.shared.show(URL(fileURLWithPath: shot.path), among: summary.shots.map { URL(fileURLWithPath: $0.path) }) } label: {
+                    ShotImage(shot: shot, pixels: 2400).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .contextMenu { ImageMenu(file: URL(fileURLWithPath: shot.path)) }
+                .help("See it larger")
             }
             if let latest = summary.latest {
                 ScrollView {
-                    Text(markdown(latest))
-                        .font(.system(size: 12.5))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    MessageText(text: latest)
                 }
-                .frame(maxHeight: shot == nil ? .infinity : 84)
+                .frame(maxHeight: shot == nil ? .infinity : 190)
                 .fixedSize(horizontal: false, vertical: shot != nil)
             }
             if summary.shots.count > 1 { strip }
@@ -218,7 +229,7 @@ private struct ArrowKeys: NSViewRepresentable {
             guard let window else { return }
             window.makeFirstResponder(nil)
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, event.window === self.window,
+                guard let self, event.window === self.window, !ImageViewer.shared.isShown,
                       event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]),
                       (event.window?.firstResponder as? NSTextView)?.isEditable != true else { return event }
                 switch event.keyCode {

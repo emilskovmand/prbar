@@ -2,10 +2,75 @@ import AppKit
 import PRBarCore
 import SwiftUI
 
-/// A message from the CEO. Selecting some of it offers to quote that part; selecting and copying work as usual.
-struct QuotableText: View {
+/// A message as its writer meant it: headings, lists, tables, code and images. With `quote`, selecting some
+/// of it offers to quote that part; selecting and copying work either way.
+struct MessageText: View {
     let text: String
-    let quote: (String) -> Void
+    var quote: ((String) -> Void)? = nil
+
+    var body: some View {
+        let segments = Markdown.segments(text)
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                switch segment {
+                case .text(let text):
+                    SelectablePart(text: text, quote: quote)
+                case .quote(let text):
+                    SelectablePart(text: text, quote: quote)
+                        .padding(.leading, 11)
+                        .overlay(alignment: .leading) { Capsule().fill(Color.secondary.opacity(0.5)).frame(width: 2.5) }
+                case .code(let code):
+                    CodeBlock(code: code, quote: quote)
+                case .table(let table):
+                    TableBlock(table: table, quote: quote)
+                case .image(let file):
+                    Thumbnail(file: file, among: segments.compactMap { if case .image(let file) = $0 { file } else { nil } }, height: 150)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct CodeBlock: View {
+    let code: String
+    let quote: ((String) -> Void)?
+
+    var body: some View {
+        let text = NSAttributedString(string: code, attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular), .foregroundColor: NSColor.labelColor,
+        ])
+        ScrollView(.horizontal) {
+            SelectablePart(text: text, quote: quote, width: ceil(text.size().width) + 2)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+        }
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.06)))
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+    }
+}
+
+private struct TableBlock: View {
+    let table: Markdown.Table
+    let quote: ((String) -> Void)?
+    @State private var available: CGFloat = 0
+
+    var body: some View {
+        let least = Markdown.leastWidth(table)
+        ScrollView(.horizontal) {
+            // A point less, for the border on the right.
+            SelectablePart(text: Markdown.laidOut(table), quote: quote, width: max(least, available) - 1).padding(.trailing, 1)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
+    }
+}
+
+/// A piece of selectable text with the offer to quote what's selected.
+private struct SelectablePart: View {
+    let text: NSAttributedString
+    let quote: ((String) -> Void)?
+    /// Its width when that isn't simply the space it gets.
+    var width: CGFloat? = nil
     @State private var selection: Selection?
 
     struct Selection: Equatable {
@@ -15,8 +80,9 @@ struct QuotableText: View {
 
     var body: some View {
         SelectableText(text: text, selection: $selection, quote: quote)
+            .frame(width: width)
             .overlay(alignment: .topLeading) {
-                if let selection {
+                if let selection, let quote {
                     Button {
                         quote(selection.text)
                         self.selection = nil
@@ -32,25 +98,27 @@ struct QuotableText: View {
                     }
                     .buttonStyle(.plain)
                     .fixedSize()
-                    // Under the selection, where it doesn't cover what you marked.
-                    .offset(x: max(0, selection.rect.minX), y: selection.rect.maxY + 4)
+                    // Under the selection, where it doesn't cover what you marked, or above it in a block that would cut it off.
+                    .offset(x: max(0, selection.rect.minX), y: width == nil ? selection.rect.maxY + 4 : max(0, selection.rect.minY - 26))
                 }
             }
             .zIndex(selection == nil ? 0 : 1)
     }
 }
 
-/// SwiftUI's own selectable text doesn't tell what is selected.
+/// SwiftUI's own selectable text doesn't tell what is selected, and has no tables.
 private struct SelectableText: NSViewRepresentable {
-    let text: String
-    @Binding var selection: QuotableText.Selection?
-    let quote: (String) -> Void
+    let text: NSAttributedString
+    @Binding var selection: SelectablePart.Selection?
+    let quote: ((String) -> Void)?
 
     final class TextView: NSTextView {
-        var quote: (String) -> Void = { _ in }
-        var shown = ""
+        var quote: ((String) -> Void)?
+        var shown: NSAttributedString?
 
-        var selectedText: String { (string as NSString).substring(with: selectedRange()) }
+        var selectedText: String {
+            (string as NSString).substring(with: selectedRange()).replacingOccurrences(of: "\u{2028}", with: "\n")
+        }
 
         /// Selecting in another message, or writing, ends this selection.
         override func resignFirstResponder() -> Bool {
@@ -59,9 +127,15 @@ private struct SelectableText: NSViewRepresentable {
             return resigned
         }
 
+        /// Other apps don't know the line separator that keeps lines of a paragraph together.
+        override func writeSelection(to pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+            guard type == .string else { return super.writeSelection(to: pasteboard, type: type) }
+            return pasteboard.setString(selectedText, forType: .string)
+        }
+
         override func menu(for event: NSEvent) -> NSMenu? {
             let menu = super.menu(for: event)
-            if selectedRange().length > 0 {
+            if selectedRange().length > 0, quote != nil {
                 let item = NSMenuItem(title: "Quote", action: #selector(quoteSelection), keyEquivalent: "")
                 item.target = self
                 menu?.insertItem(item, at: 0)
@@ -70,18 +144,18 @@ private struct SelectableText: NSViewRepresentable {
             return menu
         }
 
-        @objc private func quoteSelection() { quote(selectedText) }
+        @objc private func quoteSelection() { quote?(selectedText) }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
-        var selection: Binding<QuotableText.Selection?>
+        var selection: Binding<SelectablePart.Selection?>
 
-        init(selection: Binding<QuotableText.Selection?>) { self.selection = selection }
+        init(selection: Binding<SelectablePart.Selection?>) { self.selection = selection }
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard let view = notification.object as? TextView else { return }
             let range = view.selectedRange()
-            var selected: QuotableText.Selection?
+            var selected: SelectablePart.Selection?
             let text = view.selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty, let layout = view.layoutManager, let container = view.textContainer {
                 let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
@@ -101,7 +175,7 @@ private struct SelectableText: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
 
     func makeNSView(context: Context) -> TextView {
-        // The older text system measures its height right away.
+        // The older text system measures its height right away, and lays out tables.
         let storage = NSTextStorage(), layout = NSLayoutManager()
         let container = NSTextContainer(size: NSSize(width: 100, height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
@@ -123,9 +197,9 @@ private struct SelectableText: NSViewRepresentable {
         context.coordinator.selection = $selection
         view.quote = quote
         // Setting it again would drop the selection.
-        guard view.shown != text else { return }
+        guard view.textStorage?.isEqual(to: text) != true, view.shown !== text else { return }
         view.shown = text
-        view.textStorage?.setAttributedString(Self.styled(text))
+        view.textStorage?.setAttributedString(text)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: TextView, context: Context) -> CGSize? {
@@ -134,27 +208,9 @@ private struct SelectableText: NSViewRepresentable {
         layout.ensureLayout(for: container)
         return CGSize(width: width, height: ceil(layout.usedRect(for: container).height))
     }
-
-    /// `markdown` with the fonts it stands for.
-    static func styled(_ text: String, size: CGFloat = 13) -> NSAttributedString {
-        let result = NSMutableAttributedString()
-        let source = markdown(text)
-        for run in source.runs {
-            let intent = run.inlinePresentationIntent ?? []
-            var font = intent.contains(.code)
-                ? NSFont.monospacedSystemFont(ofSize: size - 0.5, weight: .regular)
-                : NSFont.systemFont(ofSize: size, weight: intent.contains(.stronglyEmphasized) ? .semibold : .regular)
-            if intent.contains(.emphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
-            var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
-            if let link = run.link { attributes[.link] = link }
-            if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            result.append(NSAttributedString(string: String(source[run.range].characters), attributes: attributes))
-        }
-        return result
-    }
 }
 
-/// Opens a link from the CEO's chat; one to a T3 Code thread in T3 Code.
+/// Opens a link from a chat; one to a T3 Code thread in T3 Code.
 func openChatLink(_ url: URL) { NSWorkspace.shared.open(T3Agents.desktopURL(for: url)) }
 
 /// Text quoted from the chat, with a line beside it.

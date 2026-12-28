@@ -785,8 +785,8 @@ private struct ChatButton: View {
 struct AgentRow: View {
     let linked: Store.LinkedAgent
     let focused: Bool
-    /// The Agents window draws the subagents instead.
-    var countsSubagents = true
+    /// In the Agents window, where agents of several projects stand together.
+    var showsProject = false
 
     private var agent: Agent { linked.agent }
     private var indicator: Indicator { Indicator(agent.state) }
@@ -808,7 +808,7 @@ struct AgentRow: View {
                         Image(systemName: "eye.fill").foregroundStyle(Color.accentColor).fixedSize()
                             .help("The chat in the terminal tab you're in")
                     }
-                    if countsSubagents && agent.runningSubagents > 0 {
+                    if agent.runningSubagents > 0 {
                         Text("\(Image(systemName: "point.3.connected.trianglepath.dotted")) \(agent.runningSubagents)")
                             .foregroundStyle(Indicator.working.color).fixedSize()
                             .help("\(agent.runningSubagents) subagent\(agent.runningSubagents == 1 ? "" : "s") running; see the Agents window")
@@ -842,7 +842,7 @@ struct AgentRow: View {
 
     /// "#973 · CLI · ⑂ worktree bli-1599"; active agents add their time here, since the right side says what they're doing.
     private var subtitle: Text {
-        var parts = [linked.pr.map { "#\($0.number)" }, agent.source].compactMap { $0 }
+        var parts = [showsProject ? agent.projectTitle : nil, linked.pr.map { "#\($0.number)" }, agent.source].compactMap { $0 }
         if !idle { parts.append(relativeTime(agent.lastActivity)) }
         let text = parts.joined(separator: " · ")
         guard let worktree = agent.worktree else { return Text(text) }

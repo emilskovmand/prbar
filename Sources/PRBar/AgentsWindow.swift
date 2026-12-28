@@ -206,7 +206,7 @@ struct AgentsView: View {
                     if let linked = store.agents.first(where: { $0.id == viewing }) {
                         WorkViewer(linked: linked, summary: work.summary(of: linked.agent)) { shot in
                                 ceo.openInPRBar = OpenChat(place: .prbar, agent: linked.id, title: linked.agent.name,
-                                                           project: linked.agent.cwd.map { projectName(of: $0) }, source: linked.agent.source,
+                                                           project: linked.agent.projectTitle, source: linked.agent.source,
                                                            shot: shot?.path, shotAt: shot?.at)
                             } close: {
                                 viewing = nil
@@ -217,6 +217,7 @@ struct AgentsView: View {
             }
         }
         .frame(minWidth: 720, minHeight: 420)
+        .overlay { ImageOverlay(viewer: .shared) }
         .onChange(of: work.lastViewed, initial: true) { _, viewed in ceo.openInT3 = viewed }
     }
 
@@ -294,7 +295,7 @@ struct AgentsView: View {
                 }
                 // Mostly agents outside T3 Code, whose work can't be seen from here.
                 LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 0) {
-                    ForEach(agents.filter { work.summary(of: $0.agent).isEmpty }) { AgentRow(linked: $0, focused: false) }
+                    ForEach(agents.filter { work.summary(of: $0.agent).isEmpty }) { AgentRow(linked: $0, focused: false, showsProject: true) }
                 }
             }
         }
@@ -483,7 +484,7 @@ private struct CEOChat: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(ceo.images, id: \.self) { file in
-                            Thumbnail(file: file, height: 64)
+                            Thumbnail(file: file, among: ceo.images, height: 64)
                                 .overlay(alignment: .topTrailing) { RemoveButton(label: "Remove the image") { ceo.removeImage(file) }.padding(3) }
                         }
                     }
@@ -630,26 +631,6 @@ private struct RemoveButton: View {
     }
 }
 
-/// An image you shared; a click opens it.
-private struct Thumbnail: View {
-    let file: URL
-    let height: CGFloat
-
-    var body: some View {
-        Button { NSWorkspace.shared.open(file) } label: {
-            ShotImage(shot: T3Work.Shot(path: file.path, at: nil), pixels: Int(height * 4))
-                .frame(height: height)
-                .frame(minWidth: 40)
-                .background(Color.primary.opacity(0.06))
-                .clipShape(RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.primary.opacity(0.15)))
-        }
-        .buttonStyle(.plain)
-        .help("Open the image")
-        .accessibilityLabel("Image you shared")
-    }
-}
-
 /// Your message: what you quoted, the images, and your text.
 private struct YourMessage: View {
     let message: CEO.Message
@@ -660,7 +641,7 @@ private struct YourMessage: View {
                 Label(open.title, systemImage: "eye").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
             }
             ForEach(message.quotes, id: \.self) { QuoteView(text: $0, lines: 6).fixedSize(horizontal: false, vertical: true) }
-            ForEach(message.images, id: \.self) { Thumbnail(file: $0, height: 130) }
+            ForEach(message.images, id: \.self) { Thumbnail(file: $0, among: message.images, height: 130) }
             if !message.text.isEmpty { Text(message.text).textSelection(.enabled) }
         }
         .padding(.horizontal, 10)
@@ -728,7 +709,7 @@ struct CEOMessage: View {
             ForEach(Array(news.parts.enumerated()), id: \.offset) { _, part in
                 VStack(alignment: .leading, spacing: 3) {
                     if news.parts.count > 1, let outcome = part.outcome { OutcomeLabel(outcome: outcome) }
-                    QuotableText(text: part.text, quote: quote).opacity(part.outcome == nil ? 1 : 0.55)
+                    MessageText(text: part.text, quote: quote).opacity(part.outcome == nil ? 1 : 0.55)
                 }
                 .padding(.top, 2)
             }
@@ -867,7 +848,7 @@ private struct EntryView: View {
         case .you(let text):
             YourMessage(message: CEO.Message(text: text, quotes: entry.quotes ?? [], images: entry.images ?? [], open: entry.open))
         case .reply(let text):
-            QuotableText(text: text, quote: quote)
+            MessageText(text: text, quote: quote)
         case .action(let action):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: action.failed ? "exclamationmark.triangle" : symbol(action.kind))

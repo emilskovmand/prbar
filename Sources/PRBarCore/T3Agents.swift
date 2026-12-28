@@ -72,7 +72,8 @@ package final class T3Agents {
                     FROM orchestration_v2_projection_provider_threads provider
                     WHERE provider.thread_id = thread.thread_id AND provider.owner_node_id IS NULL
                       AND provider.provider IN ('claudeAgent', 'codex')
-                      AND json_extract(provider.payload_json, '$.nativeThreadRef.strength') = 'strong')
+                      AND json_extract(provider.payload_json, '$.nativeThreadRef.strength') = 'strong'),
+                   project.title
             FROM orchestration_v2_projection_threads thread
             JOIN projection_projects project ON project.project_id = thread.project_id
             WHERE thread.deleted_at IS NULL AND thread.archived_at IS NULL
@@ -113,7 +114,7 @@ package final class T3Agents {
             if listed { addWaits(to: &status, threadID: id, pullRequests: text(8), db) }
             let state = status.state
 
-            let agent = Agent(
+            var agent = Agent(
                 id: "t3:\(id)", kind: .t3, source: "T3 Code", name: title, state: state, detail: nil,
                 lastActivity: text(2).flatMap(parseISO), prRepo: pr?.repository, prNumber: pr?.number,
                 branches: branch.map { [$0] } ?? [],
@@ -122,6 +123,7 @@ package final class T3Agents {
                 openURL: url, resumeCommand: nil, running: state != .idle, cwd: cwd,
                 worktree: worktree.map(folderName)
             )
+            agent.project = text(13)
             chats.append(Chat(agent: agent, listed: listed, nativeSessionIDs: nativeIDs))
         }
         return chats
