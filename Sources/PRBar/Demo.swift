@@ -94,7 +94,11 @@ enum Demo {
                 Apple Pay is waiting on you: should the button go above or below the card form?
                 """),
         ]
-        return CEO.Chat(entries: contents.map { CEO.Entry(content: $0) }, started: ["t3:review"])
+        var entries = contents.map { CEO.Entry(content: $0) }
+        let news = CEO.Entry(content: .reply("**Gift card balance API** finished the checkout page. Look at the screenshot, and tell me if it can go to review."),
+                             at: Date(timeIntervalSinceNow: -120), unprompted: true)
+        entries.append(news)
+        return CEO.Chat(entries: entries, started: ["t3:review"], unread: [news.id])
     }()
 
     /// What the agents are working on, with drawn screenshots saved in `folder`.

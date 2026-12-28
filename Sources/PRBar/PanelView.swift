@@ -340,7 +340,6 @@ private struct CEONotice: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(count == 1 ? "The CEO wrote to you" : "The CEO wrote to you \(count) times")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(CEO.color)
                     Text(markdown(text)).font(.system(size: 12)).lineLimit(2).multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 0)
