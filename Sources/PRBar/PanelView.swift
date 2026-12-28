@@ -5,7 +5,7 @@ import SwiftUI
 /// The panel shown from the menu bar icon. Clicking rows opens links in the background,
 /// so the panel stays open and several PRs can be opened in a row.
 struct PanelView: View {
-    enum Tab: String { case mine, review, diagram }
+    enum Tab: String { case mine, review }
     static let tabKey = "tab"
     static let collapsedKey = "collapsedSections"
 
@@ -32,7 +32,6 @@ struct PanelView: View {
                         switch tab {
                         case .mine: mine
                         case .review: review
-                        case .diagram: DiagramView(agents: store.agents) { focus.isFocused($0) }
                         }
                     }
                     .padding(.bottom, 6)
@@ -58,8 +57,8 @@ struct PanelView: View {
         HStack {
             Text("PRBar").font(.system(size: 13, weight: .semibold))
             Spacer()
-            TabSwitch(tab: $tab, reviewCount: store.reviewRequested.count,
-                      runningSubagents: store.agents.reduce(0) { $0 + $1.agent.runningSubagents })
+            TabSwitch(tab: $tab, reviewCount: store.reviewRequested.count)
+            AgentsButton(running: store.counts.agentsRunning + store.counts.subagentsRunning, open: navigator.openAgents)
         }
         .padding(.horizontal, 16)
         .padding(.top, 14)
@@ -272,7 +271,6 @@ private struct HeightKey: PreferenceKey {
 private struct TabSwitch: View {
     @Binding var tab: PanelView.Tab
     let reviewCount: Int
-    let runningSubagents: Int
 
     var body: some View {
         HStack(spacing: 2) {
@@ -289,25 +287,11 @@ private struct TabSwitch: View {
                     }
                 }
             }
-            segment(.diagram) {
-                HStack(spacing: 5) {
-                    Text("Diagram")
-                    if runningSubagents > 0 {
-                        Text(verbatim: "\(runningSubagents)")
-                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4)
-                            .frame(minWidth: 16, minHeight: 16)
-                            .background(Capsule().fill(Indicator.working.color))
-                            .help("\(runningSubagents) subagent\(runningSubagents == 1 ? "" : "s") running")
-                    }
-                }
-            }
         }
         .padding(2)
         .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.07)))
         .help((reviewCount > 0 ? "\(reviewCount) PR\(reviewCount == 1 ? "" : "s") waiting for your review\n" : "")
-              + "⌘1, ⌘2, ⌘3 switch tabs; ↑ ↓ and Return pick a row")
+              + "⌘1 and ⌘2 switch tabs; ↑ ↓ and Return pick a row")
     }
 
     private func segment<Label: View>(_ value: PanelView.Tab, @ViewBuilder label: () -> Label) -> some View {
@@ -330,7 +314,6 @@ private struct TabSwitch: View {
         switch value {
         case .mine: return "Mine"
         case .review: return "Review, \(reviewCount) waiting for you"
-        case .diagram: return "Diagram, \(runningSubagents) subagent\(runningSubagents == 1 ? "" : "s") running"
         }
     }
 
@@ -338,8 +321,42 @@ private struct TabSwitch: View {
         switch value {
         case .mine: return "Command 1"
         case .review: return "Command 2"
-        case .diagram: return "Command 3"
         }
+    }
+}
+
+/// Opens the Agents window, with how many agents and subagents are running.
+private struct AgentsButton: View {
+    let running: Int
+    let open: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 5) {
+                Text("Agents")
+                if running > 0 {
+                    Text(verbatim: "\(running)")
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4)
+                        .frame(minWidth: 16, minHeight: 16)
+                        .background(Capsule().fill(Indicator.working.color))
+                }
+                Image(systemName: "macwindow").font(.system(size: 10))
+            }
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(hovered ? .primary : .secondary)
+            .padding(.horizontal, 9)
+            .frame(height: 24)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(hovered ? 0.12 : 0.07)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help("Open the Agents window (⌘3)")
+        .accessibilityLabel("Agents window, \(running) running")
+        .accessibilityHint("Command 3")
     }
 }
 
@@ -512,7 +529,7 @@ private struct CIIcon: View {
 }
 
 /// CI and merge problems for the review queue: what has to be fixed first, then checks still running.
-private func problemTags(_ pr: PullRequest) -> [Tag] {
+func problemTags(_ pr: PullRequest) -> [Tag] {
     var tags: [Tag] = []
     if pr.checksFailed > 0 { tags.append(Tag(text: "\(pr.checksFailed) failing", color: Indicator.failing.color)) }
     if pr.mergeable == "CONFLICTING" { tags.append(Tag(text: "Conflicts", color: Indicator.failing.color)) }
@@ -735,7 +752,7 @@ private struct ChatButton: View {
 struct AgentRow: View {
     let linked: Store.LinkedAgent
     let focused: Bool
-    /// The diagram draws the subagents instead.
+    /// The Agents window draws the subagents instead.
     var countsSubagents = true
 
     private var agent: Agent { linked.agent }
@@ -761,7 +778,7 @@ struct AgentRow: View {
                     if countsSubagents && agent.runningSubagents > 0 {
                         Text("\(Image(systemName: "point.3.connected.trianglepath.dotted")) \(agent.runningSubagents)")
                             .foregroundStyle(Indicator.working.color).fixedSize()
-                            .help("\(agent.runningSubagents) subagent\(agent.runningSubagents == 1 ? "" : "s") running; see Diagram")
+                            .help("\(agent.runningSubagents) subagent\(agent.runningSubagents == 1 ? "" : "s") running; see the Agents window")
                     }
                     if agent.hasCodeChanges {
                         TagLabel(tag: Tag(text: "Code changes", color: Color(nsColor: .systemPurple))).fixedSize()

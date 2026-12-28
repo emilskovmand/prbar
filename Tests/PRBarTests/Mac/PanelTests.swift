@@ -21,7 +21,7 @@ final class PanelTests: XCTestCase {
         }
         XCTAssertEqual(command(18, "1", .command), .tab(.mine))
         XCTAssertEqual(command(19, "2", [.command, .numericPad]), .tab(.review))
-        XCTAssertEqual(command(20, "3", .command), .tab(.diagram))
+        XCTAssertEqual(command(20, "3", .command), .agents)
         XCTAssertEqual(command(126), .move(-1))
         XCTAssertEqual(command(125), .move(1))
         XCTAssertEqual(command(36), .open)
@@ -50,17 +50,5 @@ final class PanelTests: XCTestCase {
         XCTAssertEqual(prTags(waiting).map(\.text), ["Awaiting review"])
         let approvedButFailing = Store.Row(pr: makePR(3, review: "APPROVED", failed: 2), agents: [], latestChat: nil)
         XCTAssertEqual(prTags(approvedButFailing).map(\.text), ["2 failing", "Approved"])
-    }
-
-    func testDiagramGroups() {
-        let now = Date()
-        let agents = [
-            makeAgent("busy", state: .working, lastActivity: now),
-            makeAgent("recent", lastActivity: now.addingTimeInterval(-60)),
-            makeAgent("old", lastActivity: now.addingTimeInterval(-3600)),
-        ].map { Store.LinkedAgent(agent: $0, pr: nil) }
-        let (trees, idle) = DiagramView.groups(agents, now: now)
-        XCTAssertEqual(trees.map(\.id), ["busy"])
-        XCTAssertEqual(idle.map(\.id), ["recent"])
     }
 }

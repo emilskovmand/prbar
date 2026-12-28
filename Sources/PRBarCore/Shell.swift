@@ -19,7 +19,7 @@ package enum Shell {
     }
     #else
     /// Menu bar and tray apps launch with a minimal PATH, so add the usual tool locations.
-    static let path: String = {
+    package static let path: String = {
         let home = NSHomeDirectory()
         #if os(macOS)
         let extra = ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]

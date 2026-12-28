@@ -391,7 +391,7 @@ func claudeSource(for entrypoint: String?) -> String {
     case nil, "cli": return "CLI"
     case "claude-desktop", "desktop", "local-agent": return "Desktop"
     case "claude-vscode": return "VS Code"
-    case let e? where e.hasPrefix("sdk"): return "SDK"
+    case let e? where e.hasPrefix("sdk"): return Agent.sdkSource
     case let e?: return e
     }
 }

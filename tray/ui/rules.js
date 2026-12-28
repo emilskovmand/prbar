@@ -1,5 +1,5 @@
-// What the panel says about a PR or an agent, without any drawing. The Mac app's PanelView.swift and
-// DiagramView.swift have the same rules; keep them alike.
+// What the panel says about a PR or an agent, without any drawing. The Mac app's PanelView.swift has
+// the same rules for the rows; keep them alike. The diagram is only here.
 
 const seconds = (date, now) => (now - Date.parse(date)) / 1000;
 

@@ -22,11 +22,15 @@ package final class T3Agents {
 
     private let stateDirectory: URL
 
-    init(stateDirectory: URL? = nil) {
+    package static let defaultStateDirectory: URL = {
         let home =
             ProcessInfo.processInfo.environment["T3CODE_HOME"].flatMap { $0.isEmpty ? nil : $0 }
             ?? NSHomeDirectory() + "/.t3"
-        self.stateDirectory = stateDirectory ?? URL(fileURLWithPath: home).appendingPathComponent("userdata")
+        return URL(fileURLWithPath: home).appendingPathComponent("userdata")
+    }()
+
+    init(stateDirectory: URL = T3Agents.defaultStateDirectory) {
+        self.stateDirectory = stateDirectory
     }
 
     func poll() -> Snapshot {
@@ -175,6 +179,13 @@ package final class T3Agents {
             let thread = threadID.addingPercentEncoding(withAllowedCharacters: allowed)
         else { return nil }
         return URL(string: "\(host)/\(environment)/\(thread)")
+    }
+
+    /// An agent's link to a thread, `t3-thread://v2/<environment>/<thread>`, as the link T3's desktop app
+    /// opens. Other links stay as they are.
+    package static func desktopURL(for url: URL) -> URL {
+        guard url.scheme == "t3-thread", url.host == "v2" else { return url }
+        return URL(string: "t3code://threads" + url.path(percentEncoded: true)) ?? url
     }
 
     /// The same thread on T3's hosted app, which opens it in T3 Code or a browser; for Macs where

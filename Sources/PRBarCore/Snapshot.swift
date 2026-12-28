@@ -41,7 +41,7 @@ package struct Snapshot: Encodable {
         let startedAt, lastActivity: Date?
 
         init(_ sub: Subagent) {
-            (id, name, activity) = (sub.id, sub.name, "\(sub.activity)")
+            (id, name, activity) = (sub.id, sub.name, !sub.running ? "none" : sub.watching ? "watching" : "working")
             (parentID, type) = (sub.parentID, sub.type)
             (startedAt, lastActivity) = (sub.startedAt, sub.lastActivity)
         }

@@ -64,6 +64,9 @@ package enum AgentState: Int, Comparable {
 package struct Agent: Equatable {
     package enum Kind { case local, codex, t3, antigravity }
 
+    /// The `source` of a Claude Code session that a script started through the SDK.
+    package static let sdkSource = "SDK"
+
     package let id: String
     package var kind: Kind
     package var source: String         // shown in the panel: CLI, Desktop, VS Code, Codex, T3 Code, Antigravity
@@ -87,7 +90,7 @@ package struct Agent: Equatable {
     package var hostApp: URL? = nil         // the app the session runs in (iTerm, Terminal, Cursor, Claude…)
     package var searchTitle: String? = nil  // Antigravity: the title its conversation search finds the chat by
     package var hasCodeChanges = false      // files it edited are uncommitted, or its worktree has unpushed commits
-    /// Subagents worth drawing: the running ones, the ones that just finished, and their parents.
+    /// Subagents worth showing: the running ones, the ones that just finished, and their parents.
     package var subagents: [Subagent] = []
     package var finishedSubagents = 0       // every subagent of the session that isn't running any more
 
@@ -115,15 +118,11 @@ package struct Subagent: Identifiable, Equatable {
     package let lastActivity: Date?
     /// Running, but waiting for a shell command it started to finish.
     package var watching = false
-
-    package var activity: Activity { !running ? .none : watching ? .watching : .working }
-
-    /// How busy a link in the diagram is; the busiest subagent along it decides.
-    package enum Activity: Int, Comparable {
-        case none, watching, working
-        package static func < (a: Activity, b: Activity) -> Bool { a.rawValue < b.rawValue }
-    }
 }
+
+/// The folder the CEO's Claude Code session runs in, which is how its session is told from your agents.
+package let ceoFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    .appendingPathComponent("PRBar/CEO")
 
 /// Pulls a Linear-style ticket id ("bli-1637") out of a branch, path or title, skipping words that
 /// only look like one ("utf-8", "sha-256", "iso-8601").
@@ -233,7 +232,7 @@ let isoFormatter: ISO8601DateFormatter = {
 /// GitHub's dates have no fractional seconds ("2026-10-21T10:24:41Z"), which `isoFormatter` rejects.
 let wholeSecondsISOFormatter = ISO8601DateFormatter()
 
-func parseISO(_ s: String?) -> Date? {
+package func parseISO(_ s: String?) -> Date? {
     guard let s else { return nil }
     if let d = isoFormatter.date(from: s) ?? wholeSecondsISOFormatter.date(from: s) { return d }
     // ISO8601DateFormatter rejects microsecond precision.

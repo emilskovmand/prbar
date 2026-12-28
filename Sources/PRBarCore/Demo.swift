@@ -1,7 +1,7 @@
 import Foundation
 
 /// Made-up PRs, agents and review requests for `PRBar --demo-screenshots`, which renders the README images.
-enum Demo {
+package enum Demo {
     private static let repo = "acme/shop"
 
     private static func pr(_ number: Int, _ title: String, draft: Bool = false, review: String? = nil,
@@ -48,7 +48,7 @@ enum Demo {
     }
 
     private static let syncAgent: Agent = {
-        var a = agent(.local, "CLI", "Fix flaky inventory sync", .working, ago: 12, pr: 418, worktree: "inventory-sync", edited: true)
+        var a = agent(.t3, "T3 Code", "Fix flaky inventory sync", .working, ago: 12, pr: 418, worktree: "inventory-sync", edited: true)
         a.subagents = [
             sub("a1", "Find where the sync job retries", type: "Explore", running: false, started: 600, last: 420),
             sub("a2", "Write a regression test for the race", running: true, started: 240),
@@ -72,7 +72,11 @@ enum Demo {
     static let localAgents = [
         syncAgent,
         giftCardAgent,
-        agent(.local, "Desktop", "Apple Pay checkout", .needsYou, ago: 180, pr: 412),
+        agent(.t3, "T3 Code", "Apple Pay checkout", .needsYou, ago: 180, pr: 412),
+        Agent(id: "t3:review", kind: .t3, source: "T3 Code", name: "Review the sync fix", state: .working, detail: nil,
+              lastActivity: Date(timeIntervalSinceNow: -60), prRepo: repo, prNumber: 418, branches: [], ticket: nil,
+              openURL: nil, resumeCommand: nil),
+        agent(.t3, "T3 Code", "Export orders as CSV", .idle, ago: 90, pr: nil),
         agent(.local, "CLI", "Explain the order state machine", .idle, ago: 5 * 3600, pr: nil),
     ]
     static let codexAgents = [agent(.codex, "Codex", "Edge caching for product images", .idle, ago: 2 * 3600, pr: 405)]

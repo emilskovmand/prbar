@@ -1,0 +1,199 @@
+import Foundation
+import PRBarCore
+import SQLite3
+
+/// What the agents in T3 Code are working on: their recent screenshots, last words and open questions.
+/// T3's database holds gigabytes, so every query goes through a thread's own index, and after the first
+/// look only what changed is read. Not thread-safe; use it from one queue.
+final class T3Work {
+    /// An image an agent took or looked at.
+    struct Shot: Equatable, Identifiable {
+        let path: String
+        let at: Date?
+
+        /// Agents often save over the same file, so the time tells one screenshot from the next.
+        var id: String { "\(path)@\(at?.timeIntervalSince1970 ?? 0)" }
+    }
+
+    struct Question: Equatable {
+        let text: String
+        let options: [String]
+    }
+
+    struct Summary: Equatable {
+        /// Newest first.
+        var shots: [Shot] = []
+        var latest: String? = nil
+        var questions: [Question] = []
+        /// It wants permission for something, which only you can give, in T3 Code.
+        var needsPermission = false
+
+        var isEmpty: Bool { self == Summary() }
+    }
+
+    private struct Seen {
+        var shots: [String: (order: Int, at: Date?)] = [:]
+        var updatedAt = ""
+    }
+
+    static let shotLimit = 12
+    /// How many of a thread's newest items the first look goes through.
+    private static let firstLook = 300
+
+    private let database: URL
+    private var seen: [String: Seen] = [:]
+
+    init(stateDirectory: URL = T3Agents.defaultStateDirectory) {
+        database = stateDirectory.appendingPathComponent("statev2.sqlite")
+    }
+
+    func summaries(_ threadIDs: [String]) throws -> [String: Summary] {
+        let db = try Database(database)
+        seen = seen.filter { threadIDs.contains($0.key) }
+        var summaries: [String: Summary] = [:]
+        for id in threadIDs {
+            var summary = Summary()
+            summary.shots = try shots(id, db)
+            summary.latest = try db.rows("""
+                SELECT json_extract(payload_json, '$.text') FROM orchestration_v2_projection_turn_items
+                WHERE thread_id = ? AND type = 'assistant_message' ORDER BY ordinal DESC LIMIT 1
+                """, [id]) { $0.text(0) }.first ?? nil
+            summary.needsPermission = try !db.rows("""
+                SELECT 1 FROM orchestration_v2_projection_runtime_requests
+                WHERE thread_id = ? AND status = 'pending' AND kind <> 'user_input'
+                """, [id]) { _ in true }.isEmpty
+            summary.questions = try db.rows("""
+                SELECT json_extract(item.payload_json, '$.questions')
+                FROM orchestration_v2_projection_runtime_requests request
+                JOIN orchestration_v2_projection_turn_items item
+                  ON item.node_id = request.node_id AND item.type = 'user_input_request'
+                WHERE request.thread_id = ? AND request.status = 'pending' AND request.kind = 'user_input'
+                """, [id]) { $0.text(0) }.flatMap(Self.questions)
+            summaries[id] = summary
+        }
+        return summaries
+    }
+
+    func title(of threadID: String) throws -> String? {
+        try Database(database).rows("SELECT title FROM orchestration_v2_projection_threads WHERE thread_id = ?", [threadID]) {
+            $0.text(0)
+        }.first ?? nil
+    }
+
+    // MARK: Screenshots
+
+    private func shots(_ threadID: String, _ db: Database) throws -> [Shot] {
+        var known = seen[threadID] ?? Seen()
+        // `>=`, since two items can share a timestamp; paths already known are only updated.
+        let items = try db.rows("""
+            SELECT ordinal, updated_at, payload_json FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ?1 AND type IN ('dynamic_tool', 'assistant_message') AND updated_at >= ?2
+              AND ordinal > COALESCE((SELECT ordinal FROM orchestration_v2_projection_turn_items
+                                      WHERE thread_id = ?1 ORDER BY ordinal DESC LIMIT 1 OFFSET \(Self.firstLook)), -1)
+            """, [threadID, known.updatedAt]) { row in
+            (order: row.int(0), at: row.text(1) ?? "", payload: row.text(2) ?? "")
+        }
+        for item in items {
+            known.updatedAt = max(known.updatedAt, item.at)
+            for path in Self.imagePaths(in: item.payload) where (known.shots[path]?.order ?? -1) <= item.order {
+                known.shots[path] = (item.order, parseISO(item.at))
+            }
+        }
+        seen[threadID] = known
+        return known.shots.sorted { $0.value.order > $1.value.order }.lazy
+            .filter { FileManager.default.fileExists(atPath: $0.key) }
+            .prefix(Self.shotLimit)
+            .map { Shot(path: $0.key, at: $0.value.at) }
+    }
+
+    /// The image files a stored item names, in order, leaving out the pictures you sent the agent. Items can
+    /// hold whole images as text, so this looks for file endings and only reads what's in front of them.
+    static func imagePaths(in payload: String) -> [String] {
+        var payload = payload
+        return payload.withUTF8 { text in
+            guard let base = text.baseAddress else { return [] }
+            var ends: [Int] = []
+            for ending in [".png", ".jpg", ".jpeg", ".webp"] {
+                var from = 0
+                while let hit = memmem(base + from, text.count - from, ending, ending.utf8.count) {
+                    from = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(hit)) + ending.utf8.count
+                    ends.append(from)
+                }
+            }
+            return ends.sorted().compactMap { end in
+                // One more character, to see that the ending really ends the name.
+                let around = String(decoding: text[max(0, end - 420)..<min(end + 1, text.count)], as: UTF8.self)
+                let matches = imagePath.matches(in: around, range: NSRange(around.startIndex..., in: around))
+                guard let last = matches.last, let range = Range(last.range, in: around),
+                      around[range.upperBound...].unicodeScalars.count <= (end < text.count ? 1 : 0) else { return nil }
+                return around[range].contains("/userdata/attachments/") ? nil : String(around[range])
+            }
+        }
+    }
+
+    private static let imagePath = try! NSRegularExpression(
+        pattern: #"(?<![\w.~/-])/(?:Users|private|tmp|var|Volumes)/[^"\\\n:*?<>|`()]{1,400}?\.(?:png|jpe?g|webp)(?!\w)"#)
+
+    // MARK: Questions
+
+    private static func questions(_ json: String?) -> [Question] {
+        struct Stored: Decodable {
+            struct Option: Decodable { let label: String }
+            let question: String
+            let options: [Option]?
+        }
+        let stored = json.flatMap { try? JSONDecoder().decode([Stored].self, from: Data($0.utf8)) } ?? []
+        return stored.map { Question(text: $0.question, options: ($0.options ?? []).map(\.label)) }
+    }
+}
+
+/// T3's state database, opened read-only for a few queries.
+private final class Database {
+    struct Row {
+        let statement: OpaquePointer?
+
+        func text(_ column: Int32) -> String? {
+            sqlite3_column_text(statement, column).map { String(cString: $0) }
+        }
+
+        func int(_ column: Int32) -> Int { Int(sqlite3_column_int64(statement, column)) }
+    }
+
+    private var db: OpaquePointer?
+
+    init(_ file: URL) throws {
+        let status = sqlite3_open_v2(file.path, &db, SQLITE_OPEN_READONLY, nil)
+        guard status == SQLITE_OK else {
+            sqlite3_close(db)
+            db = nil
+            throw Shell.Failure(description: "Couldn't read T3 Code's threads")
+        }
+        sqlite3_busy_timeout(db, 250)
+    }
+
+    deinit { sqlite3_close(db) }
+
+    func rows<Value>(_ sql: String, _ bindings: [String], _ read: (Row) -> Value) throws -> [Value] {
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { throw failure() }
+        // SQLITE_TRANSIENT: SQLite copies the string before the call returns.
+        let copy = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (i, value) in bindings.enumerated() {
+            sqlite3_bind_text(statement, Int32(i + 1), value, -1, copy)
+        }
+
+        var values: [Value] = []
+        var status = sqlite3_step(statement)
+        while status == SQLITE_ROW {
+            values.append(read(Row(statement: statement)))
+            status = sqlite3_step(statement)
+        }
+        guard status == SQLITE_DONE else { throw failure() }
+        return values
+    }
+
+    private func failure() -> Shell.Failure {
+        Shell.Failure(description: "Couldn't read T3 Code's threads: \(String(cString: sqlite3_errmsg(db)))")
+    }
+}
