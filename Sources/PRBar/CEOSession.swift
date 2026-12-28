@@ -33,6 +33,9 @@ final class CEOSession {
     }
 
     private let process = Process()
+    /// You stopped it; however the command quits then isn't a problem.
+    private final class Stopped { var value = false }
+    private let stopped = Stopped()
 
     /// Starts a turn. `onEvent` and `onEnd` are called on the main thread; `onEnd` gets what went wrong, if anything.
     init(_ turn: CEOProvider.Turn, on provider: CEOProvider, model: String, message: String, images: [URL] = [], instructions: String,
@@ -52,7 +55,7 @@ final class CEOSession {
         process.standardError = err
         try process.run()
 
-        let process = process
+        let process = process, stopped = stopped
         DispatchQueue.global(qos: .userInitiated).async {
             var errors = Data()
             let group = DispatchGroup()
@@ -72,9 +75,12 @@ final class CEOSession {
             group.wait()
             let problem = provider.problem(status: process.terminationStatus, killed: process.terminationReason == .uncaughtSignal,
                                            errors: String(decoding: errors, as: UTF8.self))
-            DispatchQueue.main.async { onEnd(problem) }
+            DispatchQueue.main.async { onEnd(stopped.value ? nil : problem) }
         }
     }
 
-    func stop() { process.terminate() }
+    func stop() {
+        stopped.value = true
+        process.terminate()
+    }
 }

@@ -81,6 +81,9 @@ final class CEO: ObservableObject {
     /// The agent whose work fills the Agents window, and the thread you looked at last in T3 Code.
     @Published var openInPRBar: OpenChat?
     @Published var openInT3: OpenChat?
+    /// The agent you closed last in the Agents window, and when. You're done with it, so it only counts as
+    /// open again once you look at it in T3 Code after that.
+    @Published private var closed: (agent: String, at: Date)?
     /// You took this one off the message; it stays off until you open another.
     @Published private var leftOut: String?
     @Published private(set) var chat: Chat
@@ -188,7 +191,13 @@ final class CEO: ObservableObject {
     /// The chat that goes along with your message.
     var open: OpenChat? {
         guard let open = openInPRBar ?? openInT3, open.agent != leftOut else { return nil }
+        if open.place == .t3, let closed, open.agent == closed.agent, (open.viewedAt ?? .distantPast) <= closed.at { return nil }
         return open
+    }
+
+    func closedInPRBar(at date: Date = Date()) {
+        closed = openInPRBar.map { ($0.agent, date) }
+        openInPRBar = nil
     }
 
     func leaveOutOpenChat() { leftOut = open?.agent }

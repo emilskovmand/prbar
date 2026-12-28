@@ -91,7 +91,7 @@ final class T3Work {
               AND json_extract(thread.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
             ORDER BY visited DESC LIMIT 1
             """, []) { row in
-            OpenChat(place: .t3, agent: "t3:\(row.text(0) ?? "")", title: row.text(1) ?? "", project: row.text(2))
+            OpenChat(place: .t3, agent: "t3:\(row.text(0) ?? "")", title: row.text(1) ?? "", project: row.text(2), viewedAt: parseISO(row.text(3)))
         }.first
     }
 

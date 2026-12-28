@@ -326,4 +326,29 @@ final class CEOTests: XCTestCase {
         XCTAssertEqual(CEOProvider.codexModels(in: Data(cache.utf8)).map(\.name), ["GPT-6.3 Astra", "B"])
         XCTAssertEqual(CEOProvider.codexModels(in: Data("{}".utf8)), [])
     }
+
+    func testAnAgentYouClosedIsNotOpenAnyMore() {
+        let ceo = CEO(file: nil)
+        let now = Date()
+        ceo.openInT3 = OpenChat(place: .t3, agent: "t3:a", title: "A", viewedAt: now - 60)
+        ceo.openInPRBar = OpenChat(place: .prbar, agent: "t3:a", title: "A")
+        ceo.closedInPRBar(at: now)
+        XCTAssertNil(ceo.open, "you just closed it")
+        ceo.openInT3?.viewedAt = now + 5
+        XCTAssertEqual(ceo.open?.place, .t3, "you looked at it in T3 Code after that")
+
+        ceo.openInPRBar = OpenChat(place: .prbar, agent: "t3:b", title: "B")
+        ceo.closedInPRBar(at: now + 10)
+        XCTAssertEqual(ceo.open?.agent, "t3:a", "another one still counts")
+    }
+
+    func testTheTextBoxGrowsAndThenScrolls() {
+        let one = MessageField.height(of: "", width: 280)
+        XCTAssertEqual(MessageField.height(of: "short", width: 280), one)
+        XCTAssertGreaterThan(MessageField.height(of: "short\n", width: 280), one, "the new line is there before you type on it")
+        let long = String(repeating: "a long line of words ", count: 10)
+        XCTAssertGreaterThan(MessageField.height(of: long, width: 280), MessageField.height(of: long, width: 600))
+        let most = MessageField.height(of: String(repeating: "x\n", count: 8) + "x", width: 280)
+        XCTAssertEqual(MessageField.height(of: String(repeating: "x\n", count: 60), width: 280), most)
+    }
 }

@@ -211,7 +211,7 @@ struct AgentsView: View {
                             } close: {
                                 viewing = nil
                             }
-                            .onDisappear { ceo.openInPRBar = nil }
+                            .onDisappear { ceo.closedInPRBar() }
                     }
                 }
             }
@@ -322,7 +322,8 @@ private struct BoardHeader: View {
 
 private struct CEOChat: View {
     @ObservedObject var ceo: CEO
-    @FocusState private var writing: Bool
+    /// Counts up to put the cursor in the text box.
+    @State private var focus = 0
     @AppStorage(CEO.writesKey) private var writesOnItsOwn = true
     @State private var editingInstructions = false
     @State private var dropping = false
@@ -357,7 +358,6 @@ private struct CEOChat: View {
             openChatLink(url)
             return .handled
         })
-        .onAppear { writing = true }
     }
 
     private var header: some View {
@@ -414,7 +414,7 @@ private struct CEOChat: View {
     /// Quotes part of a message in the one you're writing.
     private func quote(_ text: String) {
         ceo.quote(text)
-        writing = true
+        focus += 1
     }
 
     private var log: some View {
@@ -513,22 +513,17 @@ private struct CEOChat: View {
     }
 
     private var field: some View {
-        TextField("Message the CEO", text: $ceo.draft, axis: .vertical)
-            .textFieldStyle(.plain)
-            .lineLimit(1...8)
-            .font(.system(size: 13))
-            .focused($writing)
-            .onSubmit { ceo.send() }
-            .onKeyPress(keys: [.return], phases: .down) { press in
-                // Without this, Shift-Return sends like Return does.
-                guard press.modifiers.contains(.shift), let editor = NSApp.keyWindow?.firstResponder as? NSTextView
-                else { return .ignored }
-                editor.insertNewlineIgnoringFieldEditor(nil)
-                return .handled
+        MessageField(text: $ceo.draft, focus: focus) { ceo.send() }
+            .overlay(alignment: .topLeading) {
+                if ceo.draft.isEmpty {
+                    Text("Message the CEO").font(.system(size: 13)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
             .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.05)))
+            .clipShape(RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.12)))
     }
 
@@ -552,9 +547,9 @@ private struct OpenChatLabel: View {
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: "eye").font(.system(size: 10.5))
+            Text(open.place == .prbar ? "Open here:" : "Last viewed in T3 Code:").foregroundStyle(.tertiary).fixedSize()
             Text(open.title).lineLimit(1).truncationMode(.tail)
-            Text(open.place == .prbar ? "open here" : "open in T3 Code").foregroundStyle(.tertiary).fixedSize()
-            Button(action: remove) { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).contentShape(Rectangle()) }
+                        Button(action: remove) { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).contentShape(Rectangle()) }
                 .buttonStyle(.plain)
                 .help("Don't tell the CEO which chat you have open")
                 .accessibilityLabel("Don't send the open chat")
@@ -564,7 +559,7 @@ private struct OpenChatLabel: View {
         .padding(.horizontal, 8)
         .frame(height: 22)
         .background(Capsule().fill(Color.primary.opacity(0.06)))
-        .help("The CEO is told that you have this chat open, so you can write \"this one\"")
+        .help("\(open.title)\n\nThe CEO is told about it, so you can write \"this one\"")
     }
 }
 

@@ -15,6 +15,8 @@ struct OpenChat: Codable, Equatable {
     /// The screenshot you have in front of you, and when it was taken.
     var shot: String? = nil
     var shotAt: Date? = nil
+    /// When you looked at it last, for one in T3 Code.
+    var viewedAt: Date? = nil
 
     var threadID: String? { agent.hasPrefix("t3:") ? String(agent.dropFirst(3)) : nil }
 
