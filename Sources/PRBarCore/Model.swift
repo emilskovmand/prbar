@@ -188,6 +188,24 @@ func folderName(_ path: String) -> String {
     return parts.last.map(String.init) ?? ""
 }
 
+/// Splits the "[staging] BLI-1873, BLI-1845 | description" convention into its ticket ids
+/// ("BLI-1873, BLI-1845") and the description, dropping the "[staging]" tag.
+package func splitTitle(_ title: String) -> (tickets: String?, description: String) {
+    let pattern = #"^(?:\[[^\]]+\]\s*)?((?:[A-Z]+-\d+[,\s]*)*)\|\s*"#
+    guard let match = try? NSRegularExpression(pattern: pattern)
+            .firstMatch(in: title, range: NSRange(title.startIndex..., in: title)),
+          let ids = Range(match.range(at: 1), in: title),
+          let whole = Range(match.range, in: title) else { return (nil, title) }
+    let tickets = title[ids].trimmingCharacters(in: CharacterSet(charactersIn: ", "))
+    return (tickets.isEmpty ? nil : tickets, String(title[whole.upperBound...]))
+}
+
+/// "[staging] BLI-1637 | Fix it" → "BLI-1637 Fix it".
+func cleanTitle(_ title: String) -> String {
+    let (tickets, description) = splitTitle(title)
+    return [tickets, description].compactMap { $0 }.joined(separator: " ")
+}
+
 package func relativeTime(_ date: Date?) -> String {
     guard let date else { return "" }
     let s = Int(-date.timeIntervalSinceNow)

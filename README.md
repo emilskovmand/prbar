@@ -120,7 +120,7 @@ There is no panel or tray icon for these yet, only the `prbar` command. It lists
 | Command | What |
 | --- | --- |
 | `prbar --dump` | Prints it once, to read yourself. |
-| `prbar --watch` | Keeps running and prints a line of JSON whenever something changes, for an interface to show. Writing `refresh` to its input reads everything again. It stops when its input closes. |
+| `prbar --watch` | Keeps running and prints a line of JSON whenever something changes: the whole state, or something to notify about. Writing `refresh` to its input reads everything again. It stops when its input closes. |
 
 It needs an authenticated `gh` CLI. The PRs it knows to be from this machine are saved in `~/.local/share/prbar` on Linux and in `%LOCALAPPDATA%\prbar` on Windows.
 

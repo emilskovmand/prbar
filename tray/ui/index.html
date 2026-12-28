@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>PRBar</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header data-tauri-drag-region>
+      <h1 data-tauri-drag-region>PRBar</h1>
+      <nav role="tablist" id="tabs"></nav>
+    </header>
+    <main id="content"></main>
+    <footer>
+      <div id="errors"></div>
+      <div class="bar">
+        <span id="updated"></span>
+        <button id="refresh" title="Refresh now (Ctrl+R)" aria-label="Refresh now">
+          <svg viewBox="0 0 16 16"><path d="M13.2 6.2A5.5 5.5 0 1 0 13.5 8M13.4 2.6v3.7H9.7" /></svg>
+        </button>
+      </div>
+    </footer>
+  </body>
+</html>

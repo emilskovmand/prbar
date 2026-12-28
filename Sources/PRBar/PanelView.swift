@@ -183,7 +183,7 @@ struct PanelView: View {
                     Divider()
                     Toggle("Notifications", isOn: $notificationsOn)
                     Menu("Notify Me When") {
-                        ForEach(Notifier.Kind.allCases) { NotificationToggle(kind: $0) }
+                        ForEach(Changes.Kind.allCases) { NotificationToggle(kind: $0) }
                         Divider()
                         Button("Notification Settings…") { openNotificationSettings() }
                     }
@@ -210,10 +210,10 @@ struct PanelView: View {
 
 /// One kind of notification in the gear menu, on or off.
 private struct NotificationToggle: View {
-    let kind: Notifier.Kind
+    let kind: Changes.Kind
     @AppStorage private var on: Bool
 
-    init(kind: Notifier.Kind) {
+    init(kind: Changes.Kind) {
         self.kind = kind
         _on = AppStorage(wrappedValue: kind.defaultOn, kind.key)
     }
@@ -870,22 +870,4 @@ func openInBackground(_ url: URL) {
 /// "/Users/me/development/x" → "~/development/x".
 func abbreviatingHome(_ path: String) -> String {
     (path as NSString).abbreviatingWithTildeInPath
-}
-
-/// Splits the "[staging] BLI-1873, BLI-1845 | description" convention into its ticket ids
-/// ("BLI-1873, BLI-1845") and the description, dropping the "[staging]" tag.
-func splitTitle(_ title: String) -> (tickets: String?, description: String) {
-    let pattern = #"^(?:\[[^\]]+\]\s*)?((?:[A-Z]+-\d+[,\s]*)*)\|\s*"#
-    guard let match = try? NSRegularExpression(pattern: pattern)
-            .firstMatch(in: title, range: NSRange(title.startIndex..., in: title)),
-          let ids = Range(match.range(at: 1), in: title),
-          let whole = Range(match.range, in: title) else { return (nil, title) }
-    let tickets = title[ids].trimmingCharacters(in: CharacterSet(charactersIn: ", "))
-    return (tickets.isEmpty ? nil : tickets, String(title[whole.upperBound...]))
-}
-
-/// "[staging] BLI-1637 | Fix it" → "BLI-1637 Fix it".
-func cleanTitle(_ title: String) -> String {
-    let (tickets, description) = splitTitle(title)
-    return [tickets, description].compactMap { $0 }.joined(separator: " ")
 }

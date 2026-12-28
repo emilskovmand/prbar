@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "What the panel's page may use besides the app's own commands",
+  "windows": ["panel"],
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
+}

@@ -3,7 +3,8 @@ import XCTest
 
 final class SnapshotTests: XCTestCase {
     private func decoded(_ store: Store) throws -> [String: Any] {
-        try XCTUnwrap(JSONSerialization.jsonObject(with: Snapshot(store).json()) as? [String: Any])
+        let report = try JSONSerialization.jsonObject(with: Report.state(of: store).line()) as? [String: Any]
+        return try XCTUnwrap(report?["state"] as? [String: Any])
     }
 
     func testRefersFromAgentsToPRsAndBack() throws {
@@ -37,8 +38,8 @@ final class SnapshotTests: XCTestCase {
     func testIsOneLineAndStable() throws {
         let store = Store(saved: nil)
         store.loadDemo()
-        let json = try Snapshot(store).json()
-        XCTAssertEqual(json, try Snapshot(store).json())
-        XCTAssertFalse(json.contains(UInt8(ascii: "\n")))
+        let line = try Report.state(of: store).line()
+        XCTAssertEqual(line, try Report.state(of: store).line())
+        XCTAssertEqual(line.firstIndex(of: UInt8(ascii: "\n")), line.count - 1)
     }
 }

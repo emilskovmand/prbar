@@ -1,0 +1,11 @@
+{
+  "name": "prbar-tray",
+  "private": true,
+  "scripts": {
+    "build": "tauri build",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

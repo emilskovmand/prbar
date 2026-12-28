@@ -5,6 +5,9 @@ import Foundation
 package struct Snapshot: Encodable {
     struct PR: Encodable {
         let key, repo, title, url, author, headRef, ci, mergeable: String
+        /// The title without its tags, and the ticket ids that led it.
+        let description: String
+        let tickets: String?
         let number, unresolvedThreads, checksPassed, checksFailed, checksPending: Int
         let isDraft: Bool
         let reviewDecision: String?
@@ -13,6 +16,7 @@ package struct Snapshot: Encodable {
         init(_ pr: PullRequest) {
             (key, repo, title, url) = (pr.key, pr.repo, pr.title, pr.url.absoluteString)
             (author, headRef, ci, mergeable) = (pr.author, pr.headRef, "\(pr.ci)", pr.mergeable)
+            (tickets, description) = splitTitle(pr.title)
             (number, unresolvedThreads) = (pr.number, pr.unresolvedThreads)
             (checksPassed, checksFailed, checksPending) = (pr.checksPassed, pr.checksFailed, pr.checksPending)
             (isDraft, reviewDecision) = (pr.isDraft, pr.reviewDecision)
@@ -89,7 +93,7 @@ package struct Snapshot: Encodable {
     let githubUpdated: Date?
     let historyLoaded, refreshing: Bool
 
-    package init(_ store: Store) {
+    init(_ store: Store) {
         let c = store.counts
         counts = Counts(needsYou: c.needsYou, ready: c.ready, drafts: c.drafts, failing: c.failing,
                         agentsRunning: c.agentsRunning, subagentsRunning: c.subagentsRunning)
@@ -101,11 +105,21 @@ package struct Snapshot: Encodable {
         (historyLoaded, refreshing) = (store.historyLoaded, store.refreshing)
     }
 
-    /// One line of JSON. The same state always gives the same bytes.
-    package func json() throws -> Data {
+}
+
+/// What `prbar --watch` prints: one line of JSON with either the whole state or something to notify about.
+package struct Report: Encodable {
+    var state: Snapshot?
+    var notification: Changes.Change?
+
+    package static func state(of store: Store) -> Report { Report(state: Snapshot(store)) }
+    package static func notification(_ change: Changes.Change) -> Report { Report(notification: change) }
+
+    /// The same report always gives the same bytes.
+    package func line() throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(self)
+        return try encoder.encode(self) + Data("\n".utf8)
     }
 }

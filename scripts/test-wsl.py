@@ -22,7 +22,7 @@ def next_state(lines, wanted):
     while True:
         line = lines.get(timeout=60)
         assert line is not None, "prbar stopped"
-        for agent in json.loads(line)["agents"]:
+        for agent in json.loads(line).get("state", {}).get("agents", []):
             print("reported:", agent["name"], agent["state"])
             if agent["state"] == wanted:
                 return agent

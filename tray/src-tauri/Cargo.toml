@@ -1,0 +1,21 @@
+[package]
+name = "prbar-tray"
+version = "0.1.0"
+edition = "2021"
+description = "The PRBar tray app for Windows and Linux"
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["image-png", "tray-icon"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+
+[profile.release]
+strip = true
+lto = "thin"

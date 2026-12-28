@@ -1,5 +1,5 @@
 # Builds and tests the shared code and the `prbar` command on Linux and Windows, and the Linux command
-# inside WSL. The Windows parts can't be done from a Mac.
+# inside WSL; then the tray app for both. The Windows parts can't be done from a Mac.
 name: Linux and Windows
 
 on:
@@ -79,3 +79,64 @@ jobs:
 
       # Without a login there are no PRs, but every source is read once.
       - run: swift run prbar --dump
+
+  tray-linux:
+    needs: linux
+    # The oldest supported release, since the app runs on that version of glibc or newer.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: prbar-linux-amd64
+          path: tray/src-tauri/engine
+      - run: chmod +x tray/src-tauri/engine/prbar
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: npm ci && npm test
+        working-directory: tray
+      - run: cargo test --locked
+        working-directory: tray/src-tauri
+      - run: npm run build -- --bundles deb
+        working-directory: tray
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PRBar-linux-amd64
+          path: tray/src-tauri/target/release/bundle/deb/*.deb
+
+  tray-windows:
+    needs: linux
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: prbar-linux-amd64
+          path: tray/src-tauri/engine
+      - run: npm ci
+        working-directory: tray
+      - run: cargo test --locked
+        working-directory: tray/src-tauri
+      - run: npm run build -- --bundles nsis
+        working-directory: tray
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PRBar-windows
+          path: tray/src-tauri/target/release/bundle/nsis/*.exe
+      - name: Install Ubuntu in WSL
+        shell: pwsh
+        run: |
+          wsl.exe --install --distribution Ubuntu-22.04 --no-launch --web-download
+          if ($LASTEXITCODE -ne 0) { throw "installing Ubuntu failed" }
+          wsl.exe -d Ubuntu-22.04 -u root --exec uname -a
+      - name: Run the installed app against WSL
+        shell: pwsh
+        run: |
+          $installer = (Get-ChildItem tray/src-tauri/target/release/bundle/nsis/*.exe)[0].FullName
+          ./scripts/test-tray.ps1 -Installer $installer -Distribution Ubuntu-22.04 -Screenshots screenshots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-screenshots
+          path: screenshots
