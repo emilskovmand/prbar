@@ -189,8 +189,8 @@ final class BadgeCell: NSTextAttachmentCell {
 
     override func cellFrame(for container: NSTextContainer, proposedLineFragment line: NSRect, glyphPosition: NSPoint, characterIndex: Int) -> NSRect {
         let style = container.layoutManager?.textStorage?.attribute(.paragraphStyle, at: characterIndex, effectiveRange: nil) as? NSParagraphStyle
-        // A little is left for a comma or colon after it.
-        let available = line.width - (style?.headIndent ?? 0) - 5
+        // Some is left for the punctuation after it.
+        let available = line.width - (style?.headIndent ?? 0) - 10
         var size = cellSize()
         size.width = min(size.width, max(available, 40))
         return NSRect(origin: cellBaselineOffset(), size: size)
