@@ -364,14 +364,12 @@ struct AgentsView: View {
         }
     }
 
-    private static let columns = [GridItem(.adaptive(minimum: 430), spacing: 18, alignment: .top)]
-
     @ViewBuilder private func cards(_ title: String, _ agents: [Store.LinkedAgent], _ indicator: Indicator) -> some View {
         if !agents.isEmpty {
             let visible = agents.filter { !work.summary(of: $0.agent).isEmpty }
             VStack(alignment: .leading, spacing: 8) {
                 BoardHeader(title: title, count: agents.count, indicator: indicator)
-                LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 24) {
+                CardGrid(rowSpacing: 24) {
                     ForEach(visible) { linked in
                         WorkCard(linked: linked, summary: work.summary(of: linked.agent),
                                  startedByCEO: ceo.chat.started.contains(linked.id),
@@ -379,7 +377,7 @@ struct AgentsView: View {
                     }
                 }
                 // Mostly agents outside T3 Code, whose work can't be seen from here.
-                LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 0) {
+                CardGrid(rowSpacing: 0) {
                     ForEach(agents.filter { work.summary(of: $0.agent).isEmpty }) { AgentRow(linked: $0, focused: false, showsProject: true) }
                 }
             }
