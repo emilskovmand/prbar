@@ -177,6 +177,7 @@ private struct DecisionRow: View {
     let remove: () -> Void
     @State private var text = ""
     @FocusState private var writing: Bool
+    @ObservedObject private var names = PullRequestNames.shared
 
     private var isReplaced: Bool { decision.replaced != nil }
 
@@ -212,6 +213,8 @@ private struct DecisionRow: View {
                     text = decision.what
                     writing = true
                 }
+            } else if !isReplaced, names.isMentioned(in: decision.what) {
+                MessageText(text: "**\(decision.what)**")
             } else {
                 Text(decision.what).font(.system(size: 13.5, weight: isReplaced ? .regular : .semibold)).strikethrough(isReplaced)
                     .foregroundStyle(isReplaced ? .secondary : .primary).textSelection(.enabled)

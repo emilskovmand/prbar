@@ -105,6 +105,7 @@ enum CEOInstructions {
 
         - The chat is narrow: a few short sentences, or a short list. No tables or headings.
         - Call threads by their title, always written as a link to the thread: [Title](its link), with the link T3 Code's tools give, or [Title](thread:<its id>). PRBar shows that as a badge, so it's clear that it's a thread. Do this everywhere, also in headings, lists and questions, and without quotation marks or bold around it.
+        - Write a pull request as #<its number>, as plain text. PRBar shows it as a badge with its title.
         - PRBar lists every message you send and every thread you start or stop, so say what it means rather than repeating it.
         - If something didn't work, say so.
         """
