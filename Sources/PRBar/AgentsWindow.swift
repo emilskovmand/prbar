@@ -475,6 +475,9 @@ private struct CEOChat: View {
     @State private var dropping = false
     /// The message you came to from a decision, lit up for a moment.
     @State private var marked: String?
+    @State private var isAtEnd = true
+    /// The newest message when you were last at the end of the chat.
+    @State private var newestSeen: String?
 
     private var isNew: Bool { ceo.chat.entries.isEmpty && ceo.queued.isEmpty }
 
@@ -608,13 +611,22 @@ private struct CEOChat: View {
         .onScrollGeometryChange(for: Extent.self) {
             Extent(isAtEnd: $0.contentSize.height - $0.visibleRect.maxY < 8, content: $0.contentSize.height, visible: $0.containerSize.height)
         } action: { before, now in
+            isAtEnd = now.isAtEnd
+            if now.isAtEnd { newestSeen = ceo.chat.entries.last?.id }
             // Something in the chat got its height late.
             if before.isAtEnd, !now.isAtEnd, before.content != now.content { proxy.scrollTo(Self.whole, anchor: .bottom) }
             // The text box grew over the last message. SwiftUI still says that it's at the end then, and only
             // moves it once that's over.
             if before.isAtEnd, before.visible != now.visible { DispatchQueue.main.async { proxy.scrollTo(Self.whole, anchor: .bottom) } }
         }
+        .onChange(of: ceo.chat.entries.last?.id, initial: true) { _, newest in if isAtEnd { newestSeen = newest } }
         .frame(maxHeight: .infinity)
+        .overlay(alignment: .bottom) {
+            // Only when there's something you haven't seen: scrolling up to read is no reason for a button.
+            if !isAtEnd, ceo.chat.entries.last?.id != newestSeen {
+                JumpButton { withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(Self.whole, anchor: .bottom) } }.padding(.bottom, 10)
+            }
+        }
     }
 
     @ViewBuilder private func row(_ entry: CEO.Entry) -> some View {
@@ -730,6 +742,25 @@ private struct CEOChat: View {
         panel.beginSheetModal(for: window) { answer in
             if answer == .OK { ceo.add(panel.urls.compactMap { try? Data(contentsOf: $0) }) }
         }
+    }
+}
+
+/// Goes to the end of the chat, when something new came in while you were reading further up.
+private struct JumpButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("Jump to latest", systemImage: "arrow.down")
+                .font(.system(size: 12, weight: .medium))
+                .padding(.horizontal, 11)
+                .frame(height: 26)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(CEO.color.opacity(0.6)))
+                .shadow(color: .black.opacity(0.25), radius: 5, y: 2)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }
 
