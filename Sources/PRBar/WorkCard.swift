@@ -7,6 +7,11 @@ struct WorkCard: View {
     let summary: T3Work.Summary
     let startedByCEO: Bool
     let ceoInCharge: Bool
+    /// It's being settled, or just was.
+    var settling: Settler.Entry? = nil
+    /// Nil for an agent T3 Code doesn't run.
+    var settle: (() -> Void)? = nil
+    var undo: () -> Void = {}
     let view: () -> Void
     @State private var hovered = false
 
@@ -23,9 +28,15 @@ struct WorkCard: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .onHover { hovered = $0 }
             .help("View the work")
             .accessibilityLabel("View the work of \(agent.name)")
+            .disabled(isLeaving)
+            .opacity(isLeaving ? 0.35 : 1)
+            .overlay(alignment: .topTrailing) {
+                // Always there when it isn't working; otherwise when you point at the card.
+                if let settle, settling == nil, hovered || isIdle { SettleButton(title: agent.name, action: settle).padding(8) }
+            }
+            .overlay { if let settling { SettleStatus(entry: settling, undo: undo).padding(14) } }
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
@@ -47,7 +58,19 @@ struct WorkCard: View {
             }
             .padding(.horizontal, 2)
         }
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
         .help(agent.name)
+    }
+
+    private var isIdle: Bool { agent.state == .idle && agent.runningSubagents == 0 }
+
+    /// Settled, or about to be. One that T3 Code refused stays as it is.
+    private var isLeaving: Bool {
+        switch settling?.state {
+        case .settling, .settled, .undoing: true
+        case .refused, nil: false
+        }
     }
 
     private var border: Color {
@@ -73,6 +96,8 @@ struct WorkCard: View {
             // The card is a button, so the text doesn't take the click.
             MessageText(text: summary.latest ?? "*No screenshot or message yet*")
                 .allowsHitTesting(false)
+                // Room for the Settle button beside it.
+                .padding(.trailing, settle == nil ? 0 : 78)
                 .padding(16)
                 .frame(maxWidth: .infinity, minHeight: 130, alignment: .topLeading)
                 .frame(maxHeight: 380, alignment: .top)
@@ -203,6 +228,8 @@ struct WorkViewer: View {
     /// Scrolls the chat to a message.
     let showInChat: (String) -> Void
     let takeBack: () -> Void
+    /// Nil for an agent T3 Code doesn't run.
+    var settle: (() -> Void)? = nil
     /// Called with the screenshot in front of you, when it opens and whenever that changes.
     let showing: (T3Work.Shot?) -> Void
     let close: () -> Void
@@ -236,6 +263,7 @@ struct WorkViewer: View {
                     if linked.agent.isWaiting { WaitList(waits: linked.agent.waits).padding(.top, 3) }
                 }
                 Spacer()
+                if let settle { Button("Settle", systemImage: "checkmark", action: settle).help("Settle thread") }
                 Button("Open Chat") { ChatOpener.open(linked.agent) }.help(ChatOpener.destination(for: linked.agent))
                 Button("Close", action: close).keyboardShortcut(correcting == nil ? .cancelAction : nil)
             }

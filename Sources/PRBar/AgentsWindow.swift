@@ -247,7 +247,14 @@ struct AgentsView: View {
     @ObservedObject var work: AgentWork
     @ObservedObject var ceo: CEO
     @ObservedObject private var ledger: Ledger
+    @ObservedObject private var settler: Settler
     @ObservedObject private var threads = Threads.shared
+    @AppStorage(BoardSide.key) private var side = BoardSide.working
+    /// Where the cards are.
+    @State private var places = Arrangement()
+    /// When your mouse last moved over the cards. They stay put for a moment after that.
+    @State private var pointedAt: Date?
+    private static let holdTime: TimeInterval = 5
     /// The agent whose work fills the window, by id.
     @State private var viewing: String?
 
@@ -256,6 +263,7 @@ struct AgentsView: View {
         self.work = work
         self.ceo = ceo
         ledger = ceo.ledger
+        settler = ceo.settler
     }
 
     /// Opens a thread's agent here. One that isn't open any more shows what was decided in it, or its chat in T3 Code.
@@ -275,7 +283,8 @@ struct AgentsView: View {
                 board.overlay {
                     if let linked = store.agents.first(where: { $0.id == viewing }) {
                         WorkViewer(linked: linked, summary: work.summary(of: linked.agent), answers: ceo.answers, ledger: ceo.ledger,
-                                   isInChat: ceo.hasEntry, showInChat: { ceo.showing = $0 }, takeBack: { ceo.takeBack(String(linked.id.dropFirst(3))) }) { shot in
+                                   isInChat: ceo.hasEntry, showInChat: { ceo.showing = $0 }, takeBack: { ceo.takeBack(String(linked.id.dropFirst(3))) },
+                                   settle: Settler.canSettle(linked.agent) ? { settleFromView(linked) } : nil) { shot in
                                 ceo.openInPRBar = OpenChat(place: .prbar, agent: linked.id, title: linked.agent.name,
                                                            project: linked.agent.projectTitle, source: linked.agent.source,
                                                            shot: shot?.path, shotAt: shot?.at)
@@ -294,7 +303,18 @@ struct AgentsView: View {
         }
         .frame(minWidth: 720, minHeight: 420)
         .overlay { ImageOverlay(viewer: .shared) }
-        .onChange(of: store.agents, initial: true) { _, agents in threads.update(agents.map(\.agent)) }
+        .onChange(of: store.agents, initial: true) { _, agents in
+            threads.update(agents.map(\.agent))
+            arrange()
+        }
+        .onChange(of: settler.entries.keys.sorted()) { arrange() }
+        // Once your mouse has been still for a moment, or left the cards, they go where they belong.
+        .task(id: pointedAt) {
+            settler.isHeld = pointedAt != nil
+            guard pointedAt != nil else { return arrange() }
+            try? await Task.sleep(for: .seconds(Self.holdTime))
+            if !Task.isCancelled { pointedAt = nil }
+        }
         .onChange(of: threads.opening) { _, id in
             guard let id else { return }
             threads.opening = nil
@@ -335,18 +355,56 @@ struct AgentsView: View {
         }
     }
 
+    private func arrange() {
+        let next = Arrangement(Groups(store.agents), held: pointedAt == nil ? nil : places, kept: settler.kept, last: places)
+        if next != places { places = next }
+    }
+
+    private func settleFromView(_ linked: Store.LinkedAgent) {
+        settler.settle(linked, work.summary(of: linked.agent), fromView: true)
+        viewing = nil
+    }
+
+    /// The agents at these places, as they are now, or as they were when you settled them.
+    private func agents(_ ids: [String]) -> [Store.LinkedAgent] {
+        ids.compactMap { id in store.agents.first { $0.id == id } ?? settler.entries[id]?.linked }
+    }
+
     private var board: some View {
-        let groups = Groups(store.agents)
+        let groups = Groups(store.agents), shown = side == .working ? places.working : places.idle
         return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                if groups.isEmpty { EmptyLine(text: "No agents on this Mac right now") }
-                cards("Needs you", groups.needsYou, .needsYou)
-                cards("Working", groups.working, .working)
-                cards("Idle", groups.idle, .idle)
+                if groups.isEmpty, settler.entries.isEmpty { EmptyLine(text: "No agents on this Mac right now") }
+                cards("Needs you", agents(places.needsYou), count: groups.needsYou.count, .needsYou)
+                cards(side.title, agents(shown), count: side == .working ? groups.working.count : groups.idle.count, side == .working ? .working : .idle)
+                if shown.isEmpty, !groups.isEmpty { EmptyLine(text: side.empty) }
             }
             .padding(16)
         }
+        // Each side starts at its top.
+        .id(side)
+        .onContinuousHover { phase in
+            guard case .active = phase else { return pointedAt = nil }
+            // Not at every step of the mouse.
+            if pointedAt.map({ -$0.timeIntervalSinceNow > 0.5 }) ?? true { pointedAt = Date() }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                SideSwitch(side: $side, working: groups.working.count, idle: groups.idle.count).frame(height: 38)
+                Divider()
+            }
+            .frame(maxWidth: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
+        }
+        .overlay(alignment: .bottom) {
+            VStack(spacing: 8) {
+                ForEach(settler.entries.values.filter(\.fromView).sorted { $0.linked.id < $1.linked.id }, id: \.linked.id) { entry in
+                    SettleStatus(entry: entry, showsTitle: true) { settler.undo(entry.linked.id) }
+                }
+            }
+            .padding(18)
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if groups.sdkRunning > 0 {
                 VStack(spacing: 0) {
@@ -364,21 +422,25 @@ struct AgentsView: View {
         }
     }
 
-    @ViewBuilder private func cards(_ title: String, _ agents: [Store.LinkedAgent], _ indicator: Indicator) -> some View {
+    @ViewBuilder private func cards(_ title: String, _ agents: [Store.LinkedAgent], count: Int, _ indicator: Indicator) -> some View {
         if !agents.isEmpty {
-            let visible = agents.filter { !work.summary(of: $0.agent).isEmpty }
+            let visible = agents.filter { !work.summary(of: $0.agent).isEmpty || settler.entries[$0.id] != nil }
             VStack(alignment: .leading, spacing: 8) {
-                BoardHeader(title: title, count: agents.count, indicator: indicator)
+                BoardHeader(title: title, count: count, indicator: indicator)
                 CardGrid(rowSpacing: 24) {
                     ForEach(visible) { linked in
-                        WorkCard(linked: linked, summary: work.summary(of: linked.agent),
+                        let entry = settler.entries[linked.id]
+                        WorkCard(linked: linked, summary: entry?.summary ?? work.summary(of: linked.agent),
                                  startedByCEO: ceo.chat.started.contains(linked.id),
-                                 ceoInCharge: ledger.charge(of: String(linked.id.dropFirst(3))) != nil) { viewing = linked.id }
+                                 ceoInCharge: ledger.charge(of: String(linked.id.dropFirst(3))) != nil,
+                                 settling: entry?.fromView == true && store.agents.contains { $0.id == linked.id } ? nil : entry,
+                                 settle: Settler.canSettle(linked.agent) ? { settler.settle(linked, work.summary(of: linked.agent)) } : nil,
+                                 undo: { settler.undo(linked.id) }) { viewing = linked.id }
                     }
                 }
                 // Mostly agents outside T3 Code, whose work can't be seen from here.
                 CardGrid(rowSpacing: 0) {
-                    ForEach(agents.filter { work.summary(of: $0.agent).isEmpty }) { AgentRow(linked: $0, focused: false, showsProject: true) }
+                    ForEach(agents.filter { work.summary(of: $0.agent).isEmpty && settler.entries[$0.id] == nil }) { AgentRow(linked: $0, focused: false, showsProject: true) }
                 }
             }
         }

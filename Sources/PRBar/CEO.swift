@@ -98,6 +98,8 @@ final class CEO: ObservableObject {
     let answers = Answers()
     /// What was decided, and the threads the CEO is in charge of.
     let ledger: Ledger
+    /// Agents you settle.
+    let settler = Settler()
     /// The message in the chat to show, by its id, until the chat has scrolled there.
     @Published var showing: String?
 
@@ -179,7 +181,8 @@ final class CEO: ObservableObject {
     /// Answers on their way to the agents, one at a time.
     private var toPassOn: [Outgoing] = []
     private var passingOn = false
-    private var passOnTurn: CEOSession?
+    /// Turns that make a single call, while they run.
+    private var callTurns: [UUID: CEOSession] = [:]
     /// Agents' requests the CEO answered in the turn that's running, by the call that did it.
     private(set) var requestsInTurn: [String: (request: String, thread: String)] = [:]
     /// The threads it saved a decision for in this turn.
@@ -219,6 +222,7 @@ final class CEO: ObservableObject {
         answers.deliver = { [weak self] set, answers in
             self?.passOn(Outgoing(set: set, given: answers))
         }
+        settler.ask = { [weak self] in self?.settle($0, $1, $2) }
         // What was answered before still shows its answers.
         for part in current.entries.flatMap({ $0.news?.parts ?? [] }) {
             if let set = part.questions, let given = part.given { answers.closed(set.id, with: given) }
@@ -895,36 +899,44 @@ final class CEO: ObservableObject {
     private func passOnNow(_ out: Outgoing) {
         let set = out.set
         let (tool, arguments) = Self.passOnCall(set, out.given, byCEO: out.own != nil)
-        var arrived = false, refused: String?
-        var calls: Set<String> = [], check: AllowedCall?
         if set.isRequest { ledger.know(set.id) }
-        func finish(_ problem: CEOSession.Problem?) {
-            if arrived, check?.wasChecked == false { error = "PRBar couldn't check what \"\(set.title)\" got. Look at it in T3 Code." }
-            check?.end()
-            if problem == .needsApproval { connection = .needed }
-            let trouble = refused ?? (problem.map { if case .other(let message) = $0 { message } else { "The CEO couldn't reach T3 Code" } })
-            queue.async { [weak self, work] in
+        call(tool, arguments, about: "An agent gets this answer from PRBar.") { [weak self] arrived, trouble in
+            guard let self else { return }
+            self.queue.async { [work = self.work] in
                 let closed = set.isRequest ? try? work.answers(to: set.id) : nil
                 DispatchQueue.main.async {
-                    guard let self else { return }
                     self.passedOn(out, arrived: set.isRequest ? closed != nil : arrived, as: closed, trouble: trouble)
                     self.passOnDone()
                 }
             }
+        }
+    }
+
+    /// Makes one call to T3 Code, through a turn that can make no other. `done` gets whether T3 Code took it,
+    /// and else what it said.
+    private func call(_ tool: String, _ arguments: [String: Any], about: String, _ done: @escaping (Bool, String?) -> Void) {
+        var arrived = false, refused: String?
+        var calls: Set<String> = [], check: AllowedCall?
+        let id = UUID()
+        func finish(_ problem: CEOSession.Problem?) {
+            callTurns[id] = nil
+            if arrived, check?.wasChecked == false { error = "PRBar couldn't check what T3 Code was asked to do. Look at it there." }
+            check?.end()
+            if problem == .needsApproval { connection = .needed }
+            done(arrived, refused ?? (problem.map { if case .other(let message) = $0 { message } else { "The CEO couldn't reach T3 Code" } }))
         }
         do {
             let allowed = try AllowedCall(tool: tool, arguments: arguments)
             check = allowed
             let json = String(decoding: try JSONSerialization.data(withJSONObject: arguments, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
             let message = """
-                An agent gets this answer from PRBar. Call \(tool) once, with exactly these arguments. Don't change, translate or shorten anything:
+                \(about) Call \(tool) once, with exactly these arguments. Don't change, translate or shorten anything:
                 \(json)
                 Then answer with only the word DONE. If PRBar says the arguments aren't the ones you were given, call it again with exactly these. \
                 If the tool reports another error, don't try again; answer with only the error.
                 """
-            // Held for as long as it runs.
-            passOnTurn = try CEOSession(.passOn(tool: tool, check: allowed.command), on: provider, model: model.id, message: message,
-                                        instructions: "You pass on answers to agents, word for word.", onEvent: { event in
+            callTurns[id] = try CEOSession(.passOn(tool: tool, check: allowed.command), on: provider, model: model.id, message: message,
+                                           instructions: "You make one call for PRBar, exactly as it's given to you.", onEvent: { event in
                 switch event {
                 case .toolCall(let id, let name, _) where name.hasSuffix(tool): calls.insert(id)
                 case .toolResult(let id, let failed, let text) where calls.contains(id):
@@ -935,6 +947,24 @@ final class CEO: ObservableObject {
             }, onEnd: finish)
         } catch {
             finish(.other(Self.describe(error)))
+        }
+    }
+
+    /// Settles a thread in T3 Code, or takes that back, and looks whether it's so.
+    private func settle(_ thread: String, _ settles: Bool, _ done: @escaping (String?) -> Void) {
+        guard connection != .needed, connection != .connecting else { return done("Connect the CEO to T3 Code first; PRBar settles through it.") }
+        call("t3_thread_organize", ["action": settles ? "settle" : "unsettle", "threadId": thread], about: "The user \(settles ? "settles" : "unsettles") a thread in PRBar.") { [weak self] _, trouble in
+            guard let self else { return }
+            self.queue.async { [work = self.work] in
+                let isOpen = try? work.isOpen(thread)
+                DispatchQueue.main.async {
+                    done(isOpen == !settles ? nil : Settler.reason(trouble ?? "it's \(settles ? "still open" : "still settled")"))
+                    // A settled thread needs nothing any more, and the CEO isn't in charge of it.
+                    self.ledgerFrom = .distantPast
+                    self.checkLedger()
+                    self.checkOutcomes()
+                }
+            }
         }
     }
 
