@@ -70,6 +70,22 @@ final class T3Work {
         }.first ?? nil
     }
 
+    /// The thread you see for this one: itself, or for a subagent's the one that started it.
+    func owner(of threadID: String) throws -> (thread: String, title: String)? {
+        try Database(database).rows("""
+            WITH RECURSIVE up(id, title, relation, parent, depth) AS (
+                SELECT thread_id, title, json_extract(payload_json, '$.lineage.relationshipToParent'), json_extract(payload_json, '$.lineage.parentThreadId'), 0
+                FROM orchestration_v2_projection_threads WHERE thread_id = ?
+                UNION ALL
+                SELECT thread.thread_id, thread.title, json_extract(thread.payload_json, '$.lineage.relationshipToParent'),
+                       json_extract(thread.payload_json, '$.lineage.parentThreadId'), up.depth + 1
+                FROM up JOIN orchestration_v2_projection_threads thread ON thread.thread_id = up.parent
+                WHERE up.relation = 'subagent' AND up.depth < 20
+            )
+            SELECT id, title FROM up ORDER BY depth DESC LIMIT 1
+            """, [threadID]) { ($0.text(0) ?? "", $0.text(1) ?? "") }.first
+    }
+
     /// The thread you looked at last in T3 Code.
     func lastViewed() throws -> OpenChat? {
         try Database(database).rows("""
@@ -125,11 +141,17 @@ final class T3Work {
         let wentOn = try !db.rows("""
             SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ? AND requested_at > ? LIMIT 1
             """, [watched.threadID, since]) { _ in true }.isEmpty
-        let isOpen = try !db.rows("""
+        return try wentOn || !isOpen(watched.threadID, db) ? .handled : nil
+    }
+
+    /// Whether a thread is still open: not settled, archived or deleted.
+    func isOpen(_ threadID: String) throws -> Bool { try isOpen(threadID, Database(database)) }
+
+    private func isOpen(_ threadID: String, _ db: Database) throws -> Bool {
+        try !db.rows("""
             SELECT 1 FROM orchestration_v2_projection_threads
             WHERE thread_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND json_extract(payload_json, '$.settledAt') IS NULL
-            """, [watched.threadID]) { _ in true }.isEmpty
-        return wentOn || !isOpen ? .handled : nil
+            """, [threadID]) { _ in true }.isEmpty
     }
 
     private static func outcome(kind: String?, status: String?, decision: String?) -> CEONews.Outcome {
@@ -231,10 +253,67 @@ final class T3Work {
             SELECT status, json_extract(payload_json, '$.answers') FROM orchestration_v2_projection_runtime_requests WHERE runtime_request_id = ?
             """, [request]) { ($0.text(0), $0.text(1)) }
         guard let row = rows.first, row.0 != "pending" else { return nil }
-        let stored = row.1.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
+        return Self.answers(in: row.1)
+    }
+
+    private static func answers(in json: String?) -> [String: QuestionAnswer] {
+        let stored = json.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
         return stored.mapValues { value in
             if let several = value as? [String] { return QuestionAnswer(picked: several) }
             return QuestionAnswer(text: value as? String ?? "")
+        }
+    }
+
+    // MARK: What you did in T3 Code
+
+    /// When you last wrote in a thread yourself. What agents and the CEO send is marked as theirs.
+    func lastWroteYourself(in threadID: String) throws -> Date? {
+        try Database(database).rows("""
+            SELECT created_at FROM orchestration_v2_projection_messages
+            WHERE thread_id = ? AND role = 'user' AND json_extract(payload_json, '$.createdBy') = 'user'
+              AND COALESCE(json_extract(payload_json, '$.creationSource'), '') NOT IN ('mcp', 'provider', 'server')
+            ORDER BY created_at DESC LIMIT 1
+            """, [threadID]) { parseISO($0.text(0)) }.first ?? nil
+    }
+
+    /// Questions agents asked that were answered, and when.
+    struct Answered {
+        let set: QuestionSet
+        let answers: [String: QuestionAnswer]
+        let at: Date
+        /// An agent that was working then may have answered it, with T3 Code's tools. T3 Code doesn't keep who did.
+        let maybeByAgent: Bool
+    }
+
+    /// The questions answered after `start` and up to `end`, leaving out the requests `known` has.
+    func answered(from start: Date, to end: Date, except known: (String) -> Bool) throws -> [Answered] {
+        let db = try Database(database)
+        let rows = try db.rows("""
+            SELECT runtime_request_id, thread_id, created_at, resolved_at, json_extract(payload_json, '$.answers')
+            FROM orchestration_v2_projection_runtime_requests
+            WHERE kind = 'user_input' AND status = 'resolved' AND resolved_at > ? AND resolved_at <= ? ORDER BY resolved_at
+            """, [isoFormatter.string(from: start), isoFormatter.string(from: end)]) { row in
+            (id: row.text(0) ?? "", thread: row.text(1) ?? "", asked: row.text(2) ?? "", at: row.text(3) ?? "", answers: row.text(4))
+        }
+        return try rows.filter { !known($0.id) }.compactMap { row in
+            let answers = Self.answers(in: row.answers)
+            guard !answers.isEmpty, let at = parseISO(row.at), let set = try questions(request: row.id, agent: row.thread, db) else { return nil }
+            return Answered(set: set, answers: answers, at: at, maybeByAgent: try mayHaveAnswered(row.id, asked: row.asked, at: row.at, db))
+        }
+    }
+
+    /// Looks through what the agents that were working then did, for a call that names the request and responds to it.
+    private func mayHaveAnswered(_ request: String, asked: String, at: String, _ db: Database) throws -> Bool {
+        let runs = try db.rows("""
+            SELECT run_id FROM orchestration_v2_projection_runs WHERE requested_at <= ?1 AND (completed_at IS NULL OR completed_at >= ?1)
+            """, [at]) { $0.text(0) ?? "" }
+        return try runs.contains { run in
+            try !db.rows("""
+                SELECT 1 FROM orchestration_v2_projection_turn_items
+                WHERE run_id = ?1 AND type IN ('dynamic_tool', 'command_execution') AND updated_at >= ?2
+                  AND instr(payload_json, 't3_pending_request') > 0 AND instr(payload_json, 'respond"') > 0 AND instr(payload_json, ?3) > 0
+                LIMIT 1
+                """, [run, asked, request]) { _ in true }.isEmpty
         }
     }
 }

@@ -46,6 +46,12 @@ struct CEOWatch: Codable, Equatable {
 
     mutating func asked() { asking = [:] }
 
+    /// Leaves out the agents nobody asks the CEO about.
+    mutating func drop(except keeps: (String) -> Bool) {
+        stopped = stopped.filter { keeps($0.key) }
+        if stopped.isEmpty { since = nil }
+    }
+
     /// Picks up where PRBar left off when it quit: what it was collecting or asking about still counts, and
     /// so does what stopped in the meantime.
     mutating func resume(now: Date = Date()) {

@@ -118,7 +118,7 @@ final class QuestionTests: XCTestCase {
         let ceo = CEO(file: file)
         let about = CEONews.Watched(agent: "t3:a", title: "Sync", since: Date(timeIntervalSince1970: 1_798_000_000))
         ceo.receive(CEONews(parts: [.init(text: "Pick one.", about: [about], questions: set(color))]))
-        ceo.passedOn(set(color), ["c": QuestionAnswer(picked: ["Green"])], arrived: true, as: ["c": QuestionAnswer(text: "Green")], changed: false, trouble: nil)
+        ceo.passedOn(.init(set: set(color), given: ["c": QuestionAnswer(picked: ["Green"])]), arrived: true, as: ["c": QuestionAnswer(text: "Green")], trouble: nil)
         XCTAssertEqual(ceo.chat.entries.last?.news?.parts[0].outcome, .answered)
         XCTAssertEqual(ceo.unreadCount, 0)
         XCTAssertTrue(ceo.chat.told?.contains { $0.contains("Which color? → Green") } == true)

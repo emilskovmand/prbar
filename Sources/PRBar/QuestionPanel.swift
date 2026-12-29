@@ -15,7 +15,7 @@ struct QuestionPanel: View {
             switch draft.status {
             case .sent, .answeredElsewhere:
                 if showsOutcome {
-                    Label(draft.status == .sent ? "Answered" : "Answered elsewhere", systemImage: "checkmark.circle.fill")
+                    Label(draft.byCEO ? "The CEO answered" : draft.status == .sent ? "Answered" : "Answered elsewhere", systemImage: "checkmark.circle.fill")
                         .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.green)
                 }
                 summary(editable: false)
@@ -23,7 +23,7 @@ struct QuestionPanel: View {
                 summary(editable: false)
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text("The CEO is passing it on").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text(draft.byCEO ? "The CEO is answering" : "The CEO is passing it on").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
             case .open, .failed:
                 if case .failed(let message) = draft.status {

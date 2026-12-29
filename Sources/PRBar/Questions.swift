@@ -68,6 +68,11 @@ final class Answers: ObservableObject {
         /// The question you're at; past the last one you look over your answers.
         var step = 0
         var status = Status.open
+        /// The CEO answers this one, in a thread you put it in charge of.
+        var byCEO = false
+
+        /// You have started on it.
+        var isBegun: Bool { status != .open || step > 0 || answers.values.contains { !$0.isEmpty } }
     }
 
     @Published private(set) var drafts: [String: Draft] = [:]
@@ -155,6 +160,16 @@ final class Answers: ObservableObject {
         }
     }
 
+    /// The CEO answers these itself, which you can't do at the same time. No when you have begun.
+    func claim(_ set: QuestionSet, with given: [String: QuestionAnswer]) -> Bool {
+        guard !draft(set).isBegun else { return false }
+        drafts[set.id] = Draft(answers: given, status: .sending, byCEO: true)
+        return true
+    }
+
+    /// It didn't after all, so they're open to you again.
+    func release(_ id: String) { if drafts[id]?.byCEO == true, drafts[id]?.status == .sending { drafts[id] = nil } }
+
     // MARK: Outcome
 
     func delivered(_ id: String) { drafts[id]?.status = .sent }
@@ -168,7 +183,7 @@ final class Answers: ObservableObject {
     /// T3 Code says how a request was answered: here, there or through the CEO's chat.
     func closed(_ id: String, with answers: [String: QuestionAnswer]) {
         guard drafts[id]?.status != .sent, drafts[id]?.status != .answeredElsewhere else { return }
-        let mine = drafts[id]?.status == .sending
-        drafts[id] = Draft(answers: answers.isEmpty ? drafts[id]?.answers ?? [:] : answers, step: 0, status: mine ? .sent : .answeredElsewhere)
+        let before = drafts[id], mine = before?.status == .sending
+        drafts[id] = Draft(answers: answers.isEmpty ? before?.answers ?? [:] : answers, step: 0, status: mine ? .sent : .answeredElsewhere, byCEO: mine && before?.byCEO == true)
     }
 }

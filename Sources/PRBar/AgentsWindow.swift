@@ -211,6 +211,7 @@ struct AgentsView: View {
     @ObservedObject var store: Store
     @ObservedObject var work: AgentWork
     @ObservedObject var ceo: CEO
+    @ObservedObject private var ledger: Ledger
     @ObservedObject private var threads = Threads.shared
     /// The agent whose work fills the window, by id.
     @State private var viewing: String?
@@ -219,11 +220,12 @@ struct AgentsView: View {
         self.store = store
         self.work = work
         self.ceo = ceo
+        ledger = ceo.ledger
     }
 
-    /// Opens a thread's agent here, or its chat in T3 Code when it isn't among the open ones any more.
+    /// Opens a thread's agent here. One that isn't open any more shows what was decided in it, or its chat in T3 Code.
     private func open(_ thread: String) {
-        if store.agents.contains(where: { $0.id == "t3:\(thread)" }) {
+        if store.agents.contains(where: { $0.id == "t3:\(thread)" }) || !ceo.ledger.decisions(in: thread).isEmpty {
             viewing = "t3:\(thread)"
         } else if let url = T3Agents.threadURL(threadID: thread) {
             NSWorkspace.shared.open(url)
@@ -237,7 +239,8 @@ struct AgentsView: View {
                 Divider()
                 board.overlay {
                     if let linked = store.agents.first(where: { $0.id == viewing }) {
-                        WorkViewer(linked: linked, summary: work.summary(of: linked.agent), answers: ceo.answers) { shot in
+                        WorkViewer(linked: linked, summary: work.summary(of: linked.agent), answers: ceo.answers, ledger: ceo.ledger,
+                                   isInChat: ceo.hasEntry, showInChat: { ceo.showing = $0 }, takeBack: { ceo.takeBack(String(linked.id.dropFirst(3))) }) { shot in
                                 ceo.openInPRBar = OpenChat(place: .prbar, agent: linked.id, title: linked.agent.name,
                                                            project: linked.agent.projectTitle, source: linked.agent.source,
                                                            shot: shot?.path, shotAt: shot?.at)
@@ -247,6 +250,9 @@ struct AgentsView: View {
                             // A badge can go straight from one agent to another.
                             .id(linked.id)
                             .onDisappear { if ceo.openInPRBar?.agent == linked.id { ceo.closedInPRBar() } }
+                    } else if let thread = viewing.map({ String($0.dropFirst(3)) }), let title = ceo.ledger.decisions(in: thread).first?.title {
+                        ClosedThreadView(thread: thread, title: title, ledger: ceo.ledger, isInChat: ceo.hasEntry, show: { ceo.showing = $0 }) { viewing = nil }
+                            .id(thread)
                     }
                 }
             }
@@ -333,7 +339,8 @@ struct AgentsView: View {
                 LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 24) {
                     ForEach(visible) { linked in
                         WorkCard(linked: linked, summary: work.summary(of: linked.agent),
-                                 startedByCEO: ceo.chat.started.contains(linked.id)) { viewing = linked.id }
+                                 startedByCEO: ceo.chat.started.contains(linked.id),
+                                 ceoInCharge: ledger.charge(of: String(linked.id.dropFirst(3))) != nil) { viewing = linked.id }
                     }
                 }
                 // Mostly agents outside T3 Code, whose work can't be seen from here.
@@ -371,6 +378,8 @@ private struct CEOChat: View {
     @AppStorage(CEO.writesKey) private var writesOnItsOwn = true
     @State private var editingInstructions = false
     @State private var dropping = false
+    /// The message you came to from a decision, lit up for a moment.
+    @State private var marked: String?
 
     private var isNew: Bool { ceo.chat.entries.isEmpty && ceo.queued.isEmpty }
 
@@ -462,15 +471,27 @@ private struct CEOChat: View {
     }
 
     private var log: some View {
+        ScrollViewReader { proxy in
+            messages
+                .onChange(of: ceo.showing) { _, id in
+                    guard let id else { return }
+                    ceo.showing = nil
+                    withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .center) }
+                    marked = id
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        if marked == id { withAnimation { marked = nil } }
+                    }
+                }
+        }
+    }
+
+    private var messages: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(ceo.chat.entries) { entry in
-                    if entry.unprompted == true, case .reply(let text) = entry.content {
-                        CEOMessage(news: entry.news ?? CEONews(parts: [.init(text: text, about: [])]), at: entry.at, isNew: ceo.isUnread(entry),
-                                   answers: ceo.answers, open: { ceo.open($0) }, quote: quote)
-                    } else {
-                        EntryView(entry: entry, quote: quote)
-                    }
+                    row(entry)
+                        .background(RoundedRectangle(cornerRadius: 11).fill(Color.accentColor.opacity(marked == entry.id ? 0.22 : 0)).padding(-5))
                 }
                 ForEach(Array(ceo.queued.enumerated()), id: \.offset) { YourMessage(message: $0.element).opacity(0.6) }
                 if ceo.thinking { ThinkingRow() }
@@ -479,6 +500,19 @@ private struct CEOChat: View {
         }
         .defaultScrollAnchor(.bottom)
         .frame(maxHeight: .infinity)
+    }
+
+    @ViewBuilder private func row(_ entry: CEO.Entry) -> some View {
+        if let handover = entry.handover {
+            HandoverLine(entry: entry.id, handover: handover, ledger: ceo.ledger, handOver: { ceo.handOver(entry.id) }, takeBack: { ceo.takeBack(handover.thread) })
+        } else if let answered = entry.answered {
+            OwnAnswerCard(answer: answered, at: entry.at)
+        } else if entry.unprompted == true, case .reply(let text) = entry.content {
+            CEOMessage(news: entry.news ?? CEONews(parts: [.init(text: text, about: [])]), at: entry.at, isNew: ceo.isUnread(entry),
+                       answers: ceo.answers, open: { ceo.open($0) }, quote: quote)
+        } else {
+            EntryView(entry: entry, quote: quote)
+        }
     }
 
     /// T3 Code starts at Auto, and doesn't let the CEO message a thread that may do more than the CEO.

@@ -19,6 +19,30 @@ final class CEO: ObservableObject {
         var news: CEONews? = nil
         /// The chat you had open when you sent it.
         var open: OpenChat? = nil
+        /// A thread you put the CEO in charge of, or are asked whether you want to.
+        var handover: Handover? = nil
+        /// What the CEO answered an agent for you.
+        var answered: OwnAnswer? = nil
+    }
+
+    struct Handover: Codable, Equatable {
+        let thread: String
+        let title: String
+        /// PRBar couldn't be sure that you meant this, so you can do it with a click.
+        var isOffer = false
+    }
+
+    /// An answer the CEO gave an agent itself, in a thread you put it in charge of.
+    struct OwnAnswer: Codable, Equatable {
+        struct Item: Codable, Equatable {
+            var asked: String? = nil
+            let said: String
+            var why: String? = nil
+        }
+
+        let thread: String
+        let title: String
+        let items: [Item]
     }
 
     /// Something the CEO did to an agent.
@@ -72,6 +96,10 @@ final class CEO: ObservableObject {
 
     /// Your answers to agents' questions, in this chat and on the agents themselves.
     let answers = Answers()
+    /// What was decided, and the threads the CEO is in charge of.
+    let ledger: Ledger
+    /// The message in the chat to show, by its id, until the chat has scrolled there.
+    @Published var showing: String?
 
     enum Connection { case unknown, needed, unreachable, connecting, ready }
 
@@ -89,13 +117,13 @@ final class CEO: ObservableObject {
     @Published private var closed: (agent: String, at: Date)?
     /// You took this one off the message; it stays off until you open another.
     @Published private var leftOut: String?
-    @Published private(set) var chat: Chat
+    @Published var chat: Chat
     /// Messages written while the CEO works; they're its next turn.
     @Published private(set) var queued: [Message] = []
     @Published private(set) var working = false
     /// Working, and the answer isn't complete yet.
     @Published private(set) var thinking = false
-    @Published private(set) var connection = Connection.unknown
+    @Published var connection = Connection.unknown
     @Published private(set) var error: String?
     /// Your own instructions, on top of PRBar's.
     @Published private(set) var instructions: String
@@ -117,8 +145,8 @@ final class CEO: ObservableObject {
 
     private static let entryLimit = 400
     private let file: URL?
-    private let work = T3Work()
-    private let queue = DispatchQueue(label: "prbar.ceo")
+    let work = T3Work()
+    let queue = DispatchQueue(label: "prbar.ceo")
     private var turn: CEOSession?
     /// The entry each tool call added, until its result is in.
     private var calls: [String: (entry: String, kind: Action.Kind)] = [:]
@@ -127,7 +155,7 @@ final class CEO: ObservableObject {
     /// Counts the logins, so one that was given up can't answer for the next.
     private var approvals = 0
     /// The messages of the turn that's running, to send again when T3 Code wasn't connected.
-    private var current: [Message] = []
+    var current: [Message] = []
     private let imageFiles: CEOImages
     private var typedAt = Date.distantPast
     private var watch = CEOWatch() { didSet { if watch != oldValue { saveWatch() } } }
@@ -136,7 +164,7 @@ final class CEO: ObservableObject {
     private var watchSeen = Date.distantPast
     /// After being away longer than this, what stopped in the meantime is old news.
     static let awayLimit: TimeInterval = 3600
-    private var agents: [String: Store.LinkedAgent] = [:]
+    private(set) var agents: [String: Store.LinkedAgent] = [:]
     /// A look at agents that stopped, while it runs.
     private var look: CEOSession?
     private var looking = false
@@ -144,11 +172,23 @@ final class CEO: ObservableObject {
     private var checkFrom = Date.distantPast
     private var lookBackoff = Backoff(interval: 0, retry: 300, maxDelay: 3600)
     /// What the CEO wants to tell you, held back while you write or it answers you.
-    private var message: CEONews?
+    var message: CEONews?
     private var checkingOutcomes = false
     /// Answers on their way to the agents, one at a time.
-    private var toPassOn: [(set: QuestionSet, answers: [String: QuestionAnswer])] = []
-    private var passingOn: CEOSession?
+    private var toPassOn: [Outgoing] = []
+    private var passingOn = false
+    private var passOnTurn: CEOSession?
+    /// Agents' requests the CEO answered in the turn that's running, by the call that did it.
+    private(set) var requestsInTurn: [String: (request: String, thread: String)] = [:]
+    /// The threads it saved a decision for in this turn.
+    var decidedInTurn: Set<String> = []
+    /// What the CEO's chat has to hear once this turn is over.
+    var toTell: [String] = []
+    /// Reading what happened in the threads it's in charge of, and what you answered in T3 Code.
+    var readingLedger = false
+    var ledgerFrom = Date.distantPast
+    var wording: CEOSession?
+    var wordingFrom = Date.distantPast
     /// Your merged pull requests, as "owner/repo#number".
     private var merged: Set<String> = []
     private var timer: Timer?
@@ -156,6 +196,7 @@ final class CEO: ObservableObject {
     /// Without a `file`, the chat isn't kept.
     init(file: URL? = ceoFolder.appendingPathComponent("chat.json"), chat: Chat? = nil) {
         self.file = file
+        ledger = Ledger(file: file?.deletingLastPathComponent().appendingPathComponent("decisions.json"))
         watchFile = file?.deletingLastPathComponent().appendingPathComponent("watch.json")
         imageFiles = CEOImages(folder: (file?.deletingLastPathComponent() ?? FileManager.default.temporaryDirectory).appendingPathComponent("images"))
         instructions = file.map { CEOInstructions.load(from: $0.deletingLastPathComponent()) } ?? ""
@@ -174,9 +215,7 @@ final class CEO: ObservableObject {
             watch = left
         }
         answers.deliver = { [weak self] set, answers in
-            guard let self else { return }
-            self.toPassOn.append((set, answers))
-            if self.passingOn == nil { self.passOnNext() }
+            self?.passOn(Outgoing(set: set, given: answers))
         }
         // What was answered before still shows its answers.
         for part in current.entries.flatMap({ $0.news?.parts ?? [] }) {
@@ -289,6 +328,7 @@ final class CEO: ObservableObject {
             Entry(content: .you($0.text), quotes: $0.quotes.isEmpty ? nil : $0.quotes, images: $0.images.isEmpty ? nil : $0.images, open: $0.open)
         }
         let prompt = current.map(\.prompt).joined(separator: "\n\n")
+        hearFromYou(current)
         // What it wrote on its own came from another session, so its chat has to hear about it.
         var notes: [String] = []
         let full = CEOInstructions.full(yours: instructions)
@@ -307,6 +347,7 @@ final class CEO: ObservableObject {
         if provider == .codex { chat.instructed = full }
         UserDefaults.standard.set(provider.rawValue, forKey: Self.providerKey)
 
+        if let ledger = ledgerNote() { notes.append(ledger) }
         let told = chat.told ?? []
         let withNews = told.isEmpty ? prompt : """
             [From PRBar, not the user: what you wrote to the user on your own since their last message, and what became of it]
@@ -344,17 +385,26 @@ final class CEO: ObservableObject {
         case .reply(let text):
             guard connection != .needed else { return }
             chat.begun = true
-            add(.reply(text))
+            let marks = CEOMarks(text)
+            if !marks.text.isEmpty { add(.reply(marks.text)) }
+            take(marks)
         case .toolCall(let id, let name, let input):
             chat.begun = true
             guard let kind = Self.actionKind(tool: name, action: input.action) else { return }
             let entry = add(.action(Action(kind: kind, target: input.title ?? "an agent")))
             calls[id] = (entry, kind)
             if input.title == nil, let thread = input.threadId { nameTarget(of: entry, thread: thread) }
+            if let thread = input.threadId, kind == .sent || kind == .answered { ledger.heardFromYou(about: thread) }
+            if kind == .answered, let request = input.requestId, let thread = input.threadId {
+                // The CEO says itself what you decided there.
+                requestsInTurn[id] = (request, thread)
+                ledger.know(request)
+            }
         case .toolResult(let id, let failed, let text):
             guard let call = calls.removeValue(forKey: id) else { return }
             if failed {
                 update(call.entry) { $0.failed = true }
+                if let answered = requestsInTurn.removeValue(forKey: id) { ledger.forget(answered.request) }
             } else if call.kind == .started, let thread = Self.threadID(in: text) {
                 chat.started.insert("t3:\(thread)")
             }
@@ -374,6 +424,11 @@ final class CEO: ObservableObject {
         thinking = false
         turn = nil
         calls = [:]
+        if chat.begun { noteUnsaved() }
+        requestsInTurn = [:]
+        decidedInTurn = []
+        if !toTell.isEmpty { chat.told = (chat.told ?? []) + toTell }
+        toTell = []
         if problem == .needsApproval { connection = .needed }
         // Cut off before it answered, the provider may or may not have kept the session, and its id can't be used twice.
         if !chat.begun { chat.session = UUID().uuidString.lowercased() }
@@ -392,8 +447,8 @@ final class CEO: ObservableObject {
         deliver()
     }
 
-    @discardableResult private func add(_ content: Entry.Content, unprompted: Bool? = nil) -> String {
-        let entry = Entry(content: content, unprompted: unprompted)
+    @discardableResult func add(_ content: Entry.Content, unprompted: Bool? = nil, handover: Handover? = nil, answered: OwnAnswer? = nil) -> String {
+        let entry = Entry(content: content, unprompted: unprompted, handover: handover, answered: answered)
         chat.entries.append(entry)
         if chat.entries.count > Self.entryLimit { chat.entries.removeFirst(chat.entries.count - Self.entryLimit) }
         return entry.id
@@ -436,6 +491,8 @@ final class CEO: ObservableObject {
         chat.entries.last { chat.unread?.contains($0.id) == true }.flatMap { if case .reply(let text) = $0.content { text } else { nil } }
     }
 
+    func hasEntry(_ id: String) -> Bool { chat.entries.contains { $0.id == id } }
+
     func isUnread(_ entry: Entry) -> Bool { chat.unread?.contains(entry.id) == true }
 
     /// You closed or hid the chat after looking at it.
@@ -475,11 +532,10 @@ final class CEO: ObservableObject {
         }
         checkOutcomes()
         // Until you have used the CEO, nothing is asked or set up for it.
-        guard isOn, chat.begun || UserDefaults.standard.bool(forKey: Self.usedKey) else {
-            _ = watch.take()
-            watch.asked()
-            return
-        }
+        guard chat.begun || UserDefaults.standard.bool(forKey: Self.usedKey) else { return watch.drop { _ in false } }
+        checkLedger(now: now)
+        // When it may not write first, it still looks after the threads you handed over.
+        if !isOn { watch.drop { ledger.charge(of: String($0.dropFirst(3))) != nil } }
         if connection == .unknown || connection == .unreachable {
             if now >= checkFrom {
                 checkFrom = now.addingTimeInterval(connection == .unknown ? 30 : 300)
@@ -490,7 +546,7 @@ final class CEO: ObservableObject {
         guard connection == .ready, let since = watch.since, now >= lookFrom,
               // Someone who waits for you doesn't wait for the others.
               now.timeIntervalSince(since) >= Self.collecting || watch.stopped.values.contains(.needsYou),
-              !looking, message == nil, !working, !isTyping else { return }
+              !looking, message == nil, !isAnswering, !working, !isTyping else { return }
         startLook()
     }
 
@@ -501,9 +557,14 @@ final class CEO: ObservableObject {
         guard !stopped.isEmpty else { return watch.asked() }
         looking = true
         let threads = stopped.keys.map { String($0.dropFirst(3)) }
+        let charged = threads.filter { ledger.charge(of: $0) != nil }
         queue.async { [weak self, work] in
             let summaries = (try? work.summaries(threads)) ?? [:]
-            DispatchQueue.main.async { self?.look(at: stopped, agents, summaries) }
+            let wrote = charged.reduce(into: [String: Date]()) { $0[$1] = (try? work.lastWroteYourself(in: $1)) ?? nil }
+            DispatchQueue.main.async {
+                self?.youWrote(wrote)
+                self?.look(at: stopped, agents, summaries)
+            }
         }
     }
 
@@ -520,14 +581,18 @@ final class CEO: ObservableObject {
             looking = false
             if complete, problem == nil {
                 lookBackoff.succeeded()
-                if let text = answer, let written = Self.messageToYou(text) { 
+                let marks = CEOMarks(answer ?? "")
+                var news: CEONews?
+                if let written = Self.messageToYou(marks.text) {
                     var asked: [String: QuestionSet] = [:], permissions: Set<String> = []
                     for agent in watched {
                         asked[agent.agent] = summaries[agent.threadID]?.questions.first
                         if summaries[agent.threadID]?.needsPermission == true { permissions.insert(agent.agent) }
                     }
-                    message = CEONews(answer: written, about: watched, asked: asked, permissions: permissions)
-                } else { watch.asked() }
+                    news = CEONews(answer: written, about: watched, asked: asked, permissions: permissions)
+                }
+                message = answerAgents(marks.answers, about: watched, summaries, besides: news)
+                doneLooking()
                 deliver()
             } else {
                 // Tried again later, less and less often. Nothing you wrote is lost, so it isn't shown in the chat.
@@ -539,7 +604,7 @@ final class CEO: ObservableObject {
             }
         }
         do {
-            let question = Self.question(about: stopped, agents, summaries, chat: chat.entries)
+            let question = Self.question(about: stopped, agents, summaries, chat: chat.entries, ledger: ledger)
             look = try CEOSession(.look, on: provider, model: model.id, message: question, instructions: CEOInstructions.full(yours: instructions), onEvent: { [weak self] event in
                 switch event {
                 case .tools("needs-auth"):
@@ -556,8 +621,11 @@ final class CEO: ObservableObject {
         }
     }
 
+    /// The agents it looked at count as stopped again after a restart, until you or they have its answer.
+    func doneLooking() { if message == nil, !isAnswering { watch.asked() } }
+
     /// Shows what the CEO wants to tell you, without what was dealt with while it was writing.
-    private func deliver() {
+    func deliver() {
         guard message != nil, !working, !isTyping else { return }
         checkOutcomes()
     }
@@ -610,7 +678,7 @@ final class CEO: ObservableObject {
                 guard let ready, self.message == waiting, !self.working, !self.isTyping else { return }
                 self.message = nil
                 self.receive(ready)
-                self.watch.asked()
+                self.doneLooking()
             }
         }
     }
@@ -692,7 +760,7 @@ final class CEO: ObservableObject {
     }
 
     static func question(about stopped: [String: CEOWatch.Stop], _ agents: [String: Store.LinkedAgent],
-                         _ summaries: [String: T3Work.Summary], chat: [Entry]) -> String {
+                         _ summaries: [String: T3Work.Summary], chat: [Entry], ledger: Ledger = Ledger(file: nil)) -> String {
         let list = stopped.sorted { $0.key < $1.key }.compactMap { id, stop -> String? in
             guard let linked = agents[id] else { return nil }
             let thread = String(id.dropFirst(3))
@@ -705,14 +773,15 @@ final class CEO: ObservableObject {
             case .needsYou:
                 if summary?.needsPermission == true { lines.append("  Waits for the user's permission, which only the user can give, in T3 Code. PRBar shows a button that opens it.") }
                 for question in summary?.questions.first?.questions ?? [] {
-                    lines.append("  Asks the user: \(question.text)")
+                    lines.append("  Asks the user: \(question.text)\(question.allowsSeveral ? " (Several options can be picked.)" : "")")
                     if !question.options.isEmpty { lines.append("  Options: \(question.options.map(\.label).joined(separator: " | "))") }
                 }
                 if summary?.questions.isEmpty == false {
-                    lines.append("  PRBar shows these questions with their options under your part about this thread, so the user answers with a click. Don't list them again; add what helps the user decide, in a sentence or two.")
+                    lines.append("  \(ledger.charge(of: thread) == nil ? "" : "If you write to the user about it: ")PRBar shows these questions with their options under your part about this thread, so the user answers with a click. Don't list them again; add what helps the user decide, in a sentence or two.")
                 }
                 if lines.count == 1 { lines.append("  Waits for the user.") }
             }
+            lines += inChargeLines(of: thread, ledger)
             if let latest = summary?.latest { lines.append("  Its last message: \(latest.prefix(1500))") }
             return lines.joined(separator: "\n")
         }
@@ -738,7 +807,8 @@ final class CEO: ObservableObject {
             by its two to four answers as lines [option] <a short answer> | <what it means>. Write (Recommended) after the \
             answer you'd choose, if any. Keep the rest of the part short, and don't repeat the questions in it.
 
-            If the user doesn't have to act, answer with only the word \(nothing).
+            \(stopped.keys.contains { ledger.charge(of: String($0.dropFirst(3))) != nil } ? inChargeInstructions + "\n\n" : "")\
+            If the user doesn't have to act\(stopped.keys.contains { ledger.charge(of: String($0.dropFirst(3))) != nil } ? " and you answer no agent" : ""), answer with only the word \(nothing).
             """
     }
 
@@ -758,51 +828,102 @@ final class CEO: ObservableObject {
         }
     }
 
-    private func save() {
+    func save() {
         guard let file, let data = try? JSONEncoder().encode(chat) else { return }
         do { try data.write(to: file, options: .atomic) } catch { NSLog("PRBar: couldn't save the CEO chat: \(error)") }
     }
 
     // MARK: Passing on answers
 
-    /// The next answers go to their agent through a turn of its own. It gets the exact words, and PRBar
-    /// checks afterwards what arrived.
+    /// Answers for an agent, from you or from the CEO itself.
+    struct Outgoing {
+        let set: QuestionSet
+        let given: [String: QuestionAnswer]
+        /// Set when the CEO answers itself.
+        var own: Own? = nil
+
+        struct Own {
+            let reply: CEOMarks.Answer
+            let about: CEONews.Watched
+        }
+    }
+
+    /// The CEO's own answers that aren't with the agent yet.
+    var isAnswering: Bool { toPassOn.contains { $0.own != nil } || answering }
+    private var answering = false
+
+    func passOn(_ out: Outgoing) {
+        toPassOn.append(out)
+        if !passingOn { passOnNext() }
+    }
+
+    /// The next answers go to their agent through a turn of its own. It gets the exact words, the provider
+    /// refuses any other call, and PRBar checks afterwards what arrived.
     private func passOnNext() {
         guard !toPassOn.isEmpty else { return }
-        let (set, given) = toPassOn.removeFirst()
+        let out = toPassOn.removeFirst()
+        passingOn = true
+        answering = out.own != nil
         guard connection != .needed, connection != .connecting else {
-            answers.failed(set.id, "Connect the CEO to T3 Code first; it passes on your answers.")
-            return passOnNext()
+            passedOn(out, arrived: false, as: nil, trouble: "Connect the CEO to T3 Code first; it passes on your answers.")
+            return passOnDone()
         }
-        let (tool, arguments) = Self.passOnCall(set, given)
-        var arrived = false, refused: String?, wrong = false
-        var calls: Set<String> = []
+        guard let own = out.own else { return passOnNow(out) }
+        // You may have been first, there or here, or have taken the thread back.
+        queue.async { [weak self, work] in
+            let isOpen = try? out.set.isRequest ? work.answers(to: out.set.id) == nil : work.outcome(of: own.about) == nil
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if isOpen == true, self.ledger.charge(of: own.about.threadID) != nil { return self.passOnNow(out) }
+                if isOpen == false { self.answers.release(out.set.id) } else { self.didntArrive(out, own, "") }
+                self.passOnDone()
+            }
+        }
+    }
+
+    private func passOnDone() {
+        passingOn = false
+        answering = false
+        if toPassOn.isEmpty { doneLooking() }
+        deliver()
+        passOnNext()
+    }
+
+    private func passOnNow(_ out: Outgoing) {
+        let set = out.set
+        let (tool, arguments) = Self.passOnCall(set, out.given, byCEO: out.own != nil)
+        var arrived = false, refused: String?
+        var calls: Set<String> = [], check: AllowedCall?
+        if set.isRequest { ledger.know(set.id) }
         func finish(_ problem: CEOSession.Problem?) {
-            passingOn = nil
+            if arrived, check?.wasChecked == false { error = "PRBar couldn't check what \"\(set.title)\" got. Look at it in T3 Code." }
+            check?.end()
             if problem == .needsApproval { connection = .needed }
             let trouble = refused ?? (problem.map { if case .other(let message) = $0 { message } else { "The CEO couldn't reach T3 Code" } })
             queue.async { [weak self, work] in
                 let closed = set.isRequest ? try? work.answers(to: set.id) : nil
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    self.passedOn(set, given, arrived: set.isRequest ? closed != nil : arrived, as: closed, changed: wrong, trouble: trouble)
-                    self.passOnNext()
+                    self.passedOn(out, arrived: set.isRequest ? closed != nil : arrived, as: closed, trouble: trouble)
+                    self.passOnDone()
                 }
             }
         }
         do {
+            let allowed = try AllowedCall(tool: tool, arguments: arguments)
+            check = allowed
             let json = String(decoding: try JSONSerialization.data(withJSONObject: arguments, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
             let message = """
-                The user answered an agent in PRBar. Call \(tool) once, with exactly these arguments. Don't change, translate or shorten anything:
+                An agent gets this answer from PRBar. Call \(tool) once, with exactly these arguments. Don't change, translate or shorten anything:
                 \(json)
-                Then answer with only the word DONE. If the tool reports an error, don't try again; answer with only the error.
+                Then answer with only the word DONE. If PRBar says the arguments aren't the ones you were given, call it again with exactly these. \
+                If the tool reports another error, don't try again; answer with only the error.
                 """
-            passingOn = try CEOSession(.passOn(tool: tool), on: provider, model: model.id, message: message,
-                                       instructions: "You pass on the user's answers to agents, word for word.", onEvent: { event in
+            // Held for as long as it runs.
+            passOnTurn = try CEOSession(.passOn(tool: tool, check: allowed.command), on: provider, model: model.id, message: message,
+                                        instructions: "You pass on answers to agents, word for word.", onEvent: { event in
                 switch event {
-                case .toolCall(let id, let name, let input) where name.hasSuffix(tool):
-                    calls.insert(id)
-                    if let text = arguments["message"] as? String, input.message != text { wrong = true }
+                case .toolCall(let id, let name, _) where name.hasSuffix(tool): calls.insert(id)
                 case .toolResult(let id, let failed, let text) where calls.contains(id):
                     if failed { refused = text } else { arrived = true }
                 case .failure(let message): refused = message
@@ -815,12 +936,21 @@ final class CEO: ObservableObject {
     }
 
     /// The tool and arguments that bring your answers to the agent.
-    static func passOnCall(_ set: QuestionSet, _ given: [String: QuestionAnswer]) -> (tool: String, arguments: [String: Any]) {
+    static func passOnCall(_ set: QuestionSet, _ given: [String: QuestionAnswer], byCEO: Bool = false) -> (tool: String, arguments: [String: Any]) {
         if set.isRequest {
             let answers = Dictionary(set.questions.map { ($0.id, (given[$0.id] ?? QuestionAnswer()).value(for: $0)) }, uniquingKeysWith: { a, _ in a })
             return ("t3_pending_request", ["action": "respond", "threadId": set.threadID, "requestId": set.id, "answers": answers])
         }
-        let lines = set.questions.map { "\($0.text)\n→ \(given[$0.id]?.shown ?? "")" }
+        let lines = set.questions.map { "\($0.text.isEmpty ? "" : "\($0.text)\n→ ")\(given[$0.id]?.shown ?? "")" }
+        if byCEO {
+            return ("t3_thread_send", ["threadId": set.threadID, "mode": "auto", "message": """
+                This is from the CEO, the agent that runs the user's other agents from PRBar. The user put it in charge of this thread, so go on with this:
+
+                \(lines.joined(separator: "\n\n"))
+
+                It doesn't allow you to merge anything or to touch production. Those stay with the user, and so do customers, private data and new product behaviour.
+                """])
+        }
         return ("t3_thread_send", ["threadId": set.threadID, "mode": "auto",
                                    "message": "The user answered your question\(lines.count == 1 ? "" : "s") in PRBar:\n\n\(lines.joined(separator: "\n\n"))"])
     }
@@ -833,17 +963,22 @@ final class CEO: ObservableObject {
         }
     }
 
-    func passedOn(_ set: QuestionSet, _ given: [String: QuestionAnswer], arrived: Bool, as closed: [String: QuestionAnswer]?, changed: Bool, trouble: String?) {
+    func passedOn(_ out: Outgoing, arrived: Bool, as closed: [String: QuestionAnswer]?, trouble: String?) {
+        let set = out.set, given = out.given
         guard arrived else {
+            ledger.forget(set.id)
+            if let own = out.own { return didntArrive(out, own, trouble) }
             return answers.failed(set.id, "Your answer didn't reach the agent. \(trouble ?? "Try again, or answer in T3 Code.")")
         }
         if let closed, !Self.matches(set, given, closed) {
-            // Answered somewhere else first, or passed on wrongly: show what the agent really got.
+            // Answered somewhere else first: show what the agent really got.
+            ledger.forget(set.id)
+            answers.release(set.id)
             close([set.id: closed])
+            guard out.own == nil else { return }
             error = "\"\(set.title)\" got another answer than yours. Look at what it says there."
             return
         }
-        if changed { error = "The CEO changed the words of your answer to \"\(set.title)\". Look at what it got." }
         answers.delivered(set.id)
         var chat = chat
         var watched: [CEONews.Watched] = []
@@ -859,9 +994,12 @@ final class CEO: ObservableObject {
                 }
             }
         }
-        let lines = set.questions.map { "\($0.text) → \(given[$0.id]?.shown ?? "")" }
-        chat.told = (chat.told ?? []) + ["(The user answered \"\(set.title)\" in PRBar, and the agent has it: \(lines.joined(separator: "; ")))"]
+        let entry = chat.entries.last { $0.news?.parts.contains { $0.questions?.id == set.id } == true }?.id
+        let lines = set.questions.map { "\($0.text) → \(given[$0.id]?.shown ?? "")" }.joined(separator: "; ")
+        let who = out.own == nil ? "The user answered \"\(set.title)\" in PRBar" : "You answered \"\(set.title)\" yourself, since you're in charge of it"
+        chat.told = (chat.told ?? []) + ["(\(who), and the agent has it: \(lines))"]
         self.chat = chat
+        if let own = out.own { answeredItself(out, own) } else { youAnswered(set, given, entry: entry) }
         save()
         apply(watched)
     }
@@ -975,7 +1113,7 @@ final class CEO: ObservableObject {
         return (try? JSONDecoder().decode(Launched.self, from: Data(result.utf8)))?.threadId
     }
 
-    private static func describe(_ error: Error) -> String {
+    static func describe(_ error: Error) -> String {
         (error as? Shell.Failure)?.description ?? error.localizedDescription
     }
 }

@@ -11,11 +11,12 @@ final class T3WorkTests: XCTestCase {
         dir = try TemporaryDirectory()
         try execute("""
             CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, title TEXT, payload_json TEXT, deleted_at TEXT, archived_at TEXT);
-            CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, requested_at TEXT);
+            CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, requested_at TEXT, run_id TEXT, completed_at TEXT);
+            CREATE TABLE orchestration_v2_projection_messages (thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT);
             CREATE TABLE orchestration_v2_projection_runtime_requests (thread_id TEXT, node_id TEXT, kind TEXT, status TEXT,
                 runtime_request_id TEXT, created_at TEXT, resolved_at TEXT, payload_json TEXT);
             CREATE TABLE orchestration_v2_projection_turn_items (thread_id TEXT, node_id TEXT, ordinal INTEGER, type TEXT,
-                updated_at TEXT, payload_json TEXT);
+                updated_at TEXT, payload_json TEXT, run_id TEXT);
             INSERT INTO orchestration_v2_projection_threads VALUES ('sync', 'Fix the sync job', '{}', NULL, NULL),
                 ('child', 'Review', '{"lineage": {"relationshipToParent": "subagent", "parentThreadId": "sync"}}', NULL, NULL);
             """)
@@ -31,7 +32,7 @@ final class T3WorkTests: XCTestCase {
     private func item(_ ordinal: Int, _ type: String, second: Int, node: String = "n", _ payload: String) throws {
         let json = payload.replacingOccurrences(of: "'", with: "''")
         let at = String(format: "2026-12-28T10:00:%02d.000Z", second)
-        try execute("INSERT INTO orchestration_v2_projection_turn_items VALUES ('sync', '\(node)', \(ordinal), '\(type)', '\(at)', '\(json)')")
+        try execute("INSERT INTO orchestration_v2_projection_turn_items (thread_id, node_id, ordinal, type, updated_at, payload_json) VALUES ('sync', '\(node)', \(ordinal), '\(type)', '\(at)', '\(json)')")
     }
 
     private func image(_ name: String) throws -> String {
@@ -85,6 +86,50 @@ final class T3WorkTests: XCTestCase {
         XCTAssertEqual(summaries["ceo"]?.needsPermission, true)
     }
 
+    func testFindsWhatYouAnsweredInT3CodeButNotWhatAgentsAnswered() throws {
+        for (i, request) in ["mine", "theirs", "old"].enumerated() {
+            try item(i, "user_input_request", second: 1, node: request, #"{"questions": [{"question": "Which lock?", "options": [{"label": "Row"}]}]}"#)
+            try execute("""
+                INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('sync', '\(request)', 'user_input', 'resolved', '\(request)',
+                    '2026-12-28T10:00:01.000Z', '2026-12-28T1\(request == "old" ? 0 : 1):00:0\(i).000Z', '{"answers": {"Which lock?": "Row"}}');
+                """)
+        }
+        try execute("""
+            INSERT INTO orchestration_v2_projection_runs VALUES ('boss', '2026-12-28T10:30:00.000Z', 'run', NULL), ('x', '2026-12-28T09:00:00.000Z', 'before', '2026-12-28T10:00:00.000Z');
+            INSERT INTO orchestration_v2_projection_turn_items (thread_id, type, updated_at, run_id, payload_json) VALUES
+                ('boss', 'dynamic_tool', '2026-12-28T11:00:01.000Z', 'run', '{"toolName": "mcp__t3-code__t3_pending_request", "input": {"action": "respond", "requestId": "theirs"}}'),
+                ('boss', 'dynamic_tool', '2026-12-28T11:00:01.000Z', 'run', '{"toolName": "mcp__t3-code__t3_pending_request", "input": {"action": "read", "requestId": "mine"}}');
+            """)
+        let work = T3Work(stateDirectory: dir.url)
+        let start = try XCTUnwrap(parseISO("2026-12-28T10:30:00.000Z")), end = try XCTUnwrap(parseISO("2026-12-28T12:00:00.000Z"))
+        let answered = try work.answered(from: start, to: end, except: { _ in false })
+        XCTAssertEqual(answered.map(\.set.id), ["mine", "theirs"])
+        XCTAssertEqual(answered.map(\.maybeByAgent), [false, true])
+        XCTAssertEqual(answered.first?.answers, ["Which lock?": QuestionAnswer(text: "Row")])
+        XCTAssertEqual(try work.answered(from: start, to: end, except: { $0 == "mine" }).map(\.set.id), ["theirs"])
+    }
+
+    func testTellsYourMessagesFromThoseOfAgents() throws {
+        try execute("""
+            INSERT INTO orchestration_v2_projection_messages VALUES
+                ('sync', 'user', '2026-12-28T10:00:00.000Z', '{"createdBy": "user", "creationSource": "web"}'),
+                ('sync', 'user', '2026-12-28T11:00:00.000Z', '{"createdBy": "agent", "creationSource": "mcp"}'),
+                ('sync', 'user', '2026-12-28T12:00:00.000Z', '{"createdBy": "user", "creationSource": "server"}');
+            """)
+        let work = T3Work(stateDirectory: dir.url)
+        XCTAssertEqual(try work.lastWroteYourself(in: "sync"), parseISO("2026-12-28T10:00:00.000Z"))
+        XCTAssertNil(try work.lastWroteYourself(in: "child"))
+    }
+
+    func testASubagentBelongsToTheThreadYouSee() throws {
+        let work = T3Work(stateDirectory: dir.url)
+        XCTAssertEqual(try work.owner(of: "child")?.thread, "sync")
+        XCTAssertEqual(try work.owner(of: "sync")?.title, "Fix the sync job")
+        XCTAssertNil(try work.owner(of: "gone"))
+        XCTAssertTrue(try work.isOpen("sync"))
+        XCTAssertFalse(try work.isOpen("gone"))
+    }
+
     func testMissingStateThrowsAndTitlesAreFound() throws {
         XCTAssertThrowsError(try T3Work(stateDirectory: dir.url.appendingPathComponent("nothing")).summaries(["sync"]))
         XCTAssertEqual(try T3Work(stateDirectory: dir.url).title(of: "sync"), "Fix the sync job")
@@ -132,9 +177,9 @@ final class T3WorkTests: XCTestCase {
     func testAFinishedThreadIsHandledWhenItGoesOn() throws {
         let work = T3Work(stateDirectory: dir.url)
         let watched = CEONews.Watched(agent: "t3:sync", title: "Sync", since: parseISO("2026-12-28T10:00:10.000Z")!)
-        try execute("INSERT INTO orchestration_v2_projection_runs VALUES ('sync', '2026-12-28T10:00:05.000Z')")
+        try execute("INSERT INTO orchestration_v2_projection_runs (thread_id, requested_at) VALUES ('sync', '2026-12-28T10:00:05.000Z')")
         XCTAssertNil(try work.outcome(of: watched))
-        try execute("INSERT INTO orchestration_v2_projection_runs VALUES ('sync', '2026-12-28T10:00:15.000Z')")
+        try execute("INSERT INTO orchestration_v2_projection_runs (thread_id, requested_at) VALUES ('sync', '2026-12-28T10:00:15.000Z')")
         XCTAssertEqual(try work.outcome(of: watched), .handled)
         try execute("DELETE FROM orchestration_v2_projection_runs; UPDATE orchestration_v2_projection_threads SET payload_json = '{\"settledAt\": \"now\"}'")
         XCTAssertEqual(try work.outcome(of: watched), .handled)

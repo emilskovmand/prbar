@@ -6,6 +6,7 @@ struct WorkCard: View {
     let linked: Store.LinkedAgent
     let summary: T3Work.Summary
     let startedByCEO: Bool
+    let ceoInCharge: Bool
     let view: () -> Void
     @State private var hovered = false
 
@@ -41,7 +42,7 @@ struct WorkCard: View {
                             .fixedSize()
                     }
                 }
-                AgentFacts(linked: linked, startedByCEO: startedByCEO)
+                AgentFacts(linked: linked, startedByCEO: startedByCEO, ceoInCharge: ceoInCharge)
                 AgentRequest(agent: agent, summary: summary).padding(.top, 2)
             }
             .padding(.horizontal, 2)
@@ -85,6 +86,7 @@ struct WorkCard: View {
 private struct AgentFacts: View {
     let linked: Store.LinkedAgent
     var startedByCEO = false
+    var ceoInCharge = false
     /// Off where everything it waits for is listed below.
     var showsWait = true
 
@@ -118,7 +120,7 @@ private struct AgentFacts: View {
         let subagents = agent.runningSubagents
         let parts = [linked.pr.map { Text(verbatim: "#\($0.number)") }, state,
                      subagents > 0 ? Text("\(subagents) subagent\(subagents == 1 ? "" : "s")") : nil,
-                     startedByCEO ? Text("Started by the CEO") : nil].compactMap { $0 }
+                     ceoInCharge ? Text("CEO in charge").fontWeight(.medium).foregroundStyle(CEO.color) : startedByCEO ? Text("Started by the CEO") : nil].compactMap { $0 }
         return parts.dropFirst().reduce(parts.first ?? Text("T3 Code")) { Text("\($0) · \($1)") }
     }
 
@@ -196,6 +198,11 @@ struct WorkViewer: View {
     let linked: Store.LinkedAgent
     let summary: T3Work.Summary
     @ObservedObject var answers: Answers
+    @ObservedObject var ledger: Ledger
+    let isInChat: (String) -> Bool
+    /// Scrolls the chat to a message.
+    let showInChat: (String) -> Void
+    let takeBack: () -> Void
     /// Called with the screenshot in front of you, when it opens and whenever that changes.
     let showing: (T3Work.Shot?) -> Void
     let close: () -> Void
@@ -203,6 +210,12 @@ struct WorkViewer: View {
     @State private var picked: String?
     /// The questions that were open since you opened this, so you see how the last one was answered.
     @State private var asked: [QuestionSet] = []
+    /// The decision you're correcting.
+    @State private var correcting: String?
+
+    private var thread: String { String(linked.id.dropFirst(3)) }
+    private var charge: Charge? { linked.id.hasPrefix("t3:") ? ledger.charge(of: thread) : nil }
+    private var hasDecisions: Bool { linked.id.hasPrefix("t3:") && !ledger.decisions(in: thread).isEmpty }
 
     private var shot: T3Work.Shot? { summary.shots.first { $0.id == picked } ?? summary.shots.first }
 
@@ -224,7 +237,13 @@ struct WorkViewer: View {
                 }
                 Spacer()
                 Button("Open Chat") { ChatOpener.open(linked.agent) }.help(ChatOpener.destination(for: linked.agent))
-                Button("Close", action: close).keyboardShortcut(.cancelAction)
+                Button("Close", action: close).keyboardShortcut(correcting == nil ? .cancelAction : nil)
+            }
+            if let charge { ChargeStrip(charge: charge, takeBack: takeBack) }
+            if hasDecisions {
+                DecisionList(thread: thread, ledger: ledger, isInChat: isInChat, show: showInChat, editing: $correcting)
+                    .frame(maxHeight: shot == nil ? 380 : 230, alignment: .top)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             HStack(alignment: .top, spacing: 16) {
                 if let shot {

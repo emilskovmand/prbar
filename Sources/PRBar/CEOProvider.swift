@@ -75,9 +75,11 @@ enum CEOProvider: String, Codable, CaseIterable, Identifiable {
         /// A look at agents that stopped, to decide whether to write to you. It's a session of its own, so it
         /// doesn't fill up the chat, and it can only read.
         case look
-        /// Passes on what you answered in PRBar, with this one tool. It needs nothing of the chat, so it runs
-        /// next to it.
-        case passOn(tool: String)
+        /// Passes on an answer with this one tool. It needs nothing of the chat, so it runs next to it. The
+        /// provider runs the command `check` before the call, and doesn't make it unless that succeeds.
+        case passOn(tool: String, check: String)
+        /// Only writes; it has no tools at all.
+        case write
     }
 
     private static let readingTools = ["t3_thread_list", "t3_thread_read", "t3_project_list"]
@@ -95,17 +97,22 @@ enum CEOProvider: String, Codable, CaseIterable, Identifiable {
             let args = [
                 "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", model,
                 "--append-system-prompt", instructions, "--system-prompt-snapshot", "off", "--tools", "",
-                "--strict-mcp-config", "--mcp-config", String(decoding: try JSONEncoder().encode(config), as: UTF8.self),
+                "--strict-mcp-config",
             ]
+            let tools = ["--mcp-config", String(decoding: try JSONEncoder().encode(config), as: UTF8.self)]
             switch turn {
             case .chat(let session, let resuming):
-                return args + ["--allowedTools", prefix, resuming ? "--resume" : "--session-id", session]
+                return args + tools + ["--allowedTools", prefix, resuming ? "--resume" : "--session-id", session]
             case .look:
-                return args + ["--allowedTools"] + Self.readingTools.map { "\(prefix)__\($0)" }
+                return args + tools + ["--allowedTools"] + Self.readingTools.map { "\(prefix)__\($0)" }
                     + ["--disallowedTools"] + Self.actingTools.map { "\(prefix)__\($0)" } + ["--no-session-persistence"]
-            case .passOn(let tool):
-                return args + ["--effort", "low", "--allowedTools", "\(prefix)__\(tool)"]
+            case .passOn(let tool, let check):
+                let hooks = ["hooks": ["PreToolUse": [["matcher": ".*", "hooks": [["type": "command", "command": check]]] as [String: Any]]]]
+                let settings = try JSONSerialization.data(withJSONObject: hooks, options: [.sortedKeys, .withoutEscapingSlashes])
+                return args + tools + ["--effort", "low", "--settings", String(decoding: settings, as: UTF8.self), "--allowedTools", "\(prefix)__\(tool)"]
                     + ["--disallowedTools"] + Self.actingTools.filter { $0 != tool }.map { "\(prefix)__\($0)" } + ["--no-session-persistence"]
+            case .write:
+                return args + ["--effort", "low", "--no-session-persistence"]
             }
         case .codex:
             var args = ["codex", "exec"]
@@ -116,7 +123,8 @@ enum CEOProvider: String, Codable, CaseIterable, Identifiable {
                 "features.shell_tool=false", "features.apps=false", "features.plugins=false", "features.multi_agent=false",
                 "features.image_generation=false", "features.browser_use=false", "features.computer_use=false", "features.in_app_browser=false",
                 "developer_instructions=\(try Self.toml(instructions))",
-            ] + (try Self.codexServer(server))
+            ]
+            if case .write = turn {} else { settings += try Self.codexServer(server) }
             var once: [String] = []
             switch turn {
             case .chat(let session, let resuming):
@@ -127,9 +135,14 @@ enum CEOProvider: String, Codable, CaseIterable, Identifiable {
             case .look:
                 once = ["--ephemeral"]
                 settings.append("mcp_servers.\(T3Connection.server).enabled_tools=[\(Self.readingTools.map { "\"\($0)\"" }.joined(separator: ","))]")
-            case .passOn(let tool):
+            case .passOn(let tool, let check):
+                // The check is PRBar's own, so it needs no approval from you.
+                once = ["--ephemeral", "--dangerously-bypass-hook-trust"]
+                settings += ["mcp_servers.\(T3Connection.server).enabled_tools=[\"\(tool)\"]", "model_reasoning_effort=\"low\"",
+                             "hooks.PreToolUse=[{matcher=\".*\",hooks=[{type=\"command\",command=\(try Self.toml(check))}]}]"]
+            case .write:
                 once = ["--ephemeral"]
-                settings += ["mcp_servers.\(T3Connection.server).enabled_tools=[\"\(tool)\"]", "model_reasoning_effort=\"low\""]
+                settings.append("model_reasoning_effort=\"low\"")
             }
             return args + images.flatMap { ["--image", $0.path] } + once
                 + ["--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "-m", model]

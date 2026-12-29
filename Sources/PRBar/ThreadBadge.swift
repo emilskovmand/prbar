@@ -239,7 +239,8 @@ struct ThreadBadge: View {
             .padding(.leading, BadgeLook.leading)
             .padding(.trailing, BadgeLook.trailing)
             .frame(height: 20)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: BadgeLook.fill(isOpen: isOpen))))
+            // Not the NSColor, which stays as it was when macOS switches between light and dark.
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(isOpen ? 0.1 : 0.05)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

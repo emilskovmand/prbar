@@ -2,6 +2,11 @@ import AppKit
 import PRBarCore
 import SwiftUI
 
+// The provider asks this before it passes on an answer: is the call exactly the one PRBar wants?
+if let i = CommandLine.arguments.firstIndex(of: AllowedCall.flag), i + 1 < CommandLine.arguments.count {
+    exit(AllowedCall.check(FileHandle.standardInput.readDataToEndOfFile(), against: URL(fileURLWithPath: CommandLine.arguments[i + 1])))
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 
