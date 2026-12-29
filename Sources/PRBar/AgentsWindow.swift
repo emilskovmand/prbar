@@ -507,7 +507,7 @@ private struct CEOChat: View {
 
     private var log: some View {
         ScrollViewReader { proxy in
-            messages
+            messages(proxy)
                 .onChange(of: ceo.showing) { _, id in
                     guard let id else { return }
                     ceo.showing = nil
@@ -521,7 +521,14 @@ private struct CEOChat: View {
         }
     }
 
-    private var messages: some View {
+    private struct Extent: Equatable {
+        let isAtEnd: Bool
+        let content, visible: CGFloat
+    }
+
+    private static let whole = "whole chat"
+
+    private func messages(_ proxy: ScrollViewProxy) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(ceo.chat.entries) { entry in
@@ -532,8 +539,21 @@ private struct CEOChat: View {
                 if ceo.thinking { ThinkingRow() }
             }
             .padding(14)
+            .id(Self.whole)
         }
+        // Stays at the end while that grows, but not when you have scrolled up.
         .defaultScrollAnchor(.bottom)
+        // What you send is what you want to see, wherever you were.
+        .onChange(of: ceo.sent) { proxy.scrollTo(Self.whole, anchor: .bottom) }
+        .onScrollGeometryChange(for: Extent.self) {
+            Extent(isAtEnd: $0.contentSize.height - $0.visibleRect.maxY < 8, content: $0.contentSize.height, visible: $0.containerSize.height)
+        } action: { before, now in
+            // Something in the chat got its height late.
+            if before.isAtEnd, !now.isAtEnd, before.content != now.content { proxy.scrollTo(Self.whole, anchor: .bottom) }
+            // The text box grew over the last message. SwiftUI still says that it's at the end then, and only
+            // moves it once that's over.
+            if before.isAtEnd, before.visible != now.visible { DispatchQueue.main.async { proxy.scrollTo(Self.whole, anchor: .bottom) } }
+        }
         .frame(maxHeight: .infinity)
     }
 

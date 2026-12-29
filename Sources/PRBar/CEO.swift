@@ -120,6 +120,8 @@ final class CEO: ObservableObject {
     @Published var chat: Chat
     /// Messages written while the CEO works; they're its next turn.
     @Published private(set) var queued: [Message] = []
+    /// Counts the messages you sent, so the chat can go to the newest.
+    @Published private(set) var sent = 0
     @Published private(set) var working = false
     /// Working, and the answer isn't complete yet.
     @Published private(set) var thinking = false
@@ -302,6 +304,7 @@ final class CEO: ObservableObject {
     func send() {
         guard canSend else { return }
         queued.append(Message(text: draft, quotes: quotes, images: images, open: open))
+        sent += 1
         draft = ""
         quotes = []
         images = []
