@@ -9,13 +9,13 @@ enum Markdown {
         case table(Table)
         case image(URL)
 
-        /// With thread names as badges.
-        fileprivate func with(_ threads: Threads) -> Segment {
+        /// With the names of threads and pull requests as badges.
+        fileprivate func with(_ threads: Threads, _ names: PullRequestNames, said: inout Set<String>) -> Segment {
             switch self {
-            case .text(let text): return .text(Badges.applied(to: text, threads))
-            case .quote(let text): return .quote(Badges.applied(to: text, threads))
+            case .text(let text): return .text(Badges.applied(to: text, threads, names, said: &said))
+            case .quote(let text): return .quote(Badges.applied(to: text, threads, names, said: &said))
             case .table(var table):
-                table.rows = table.rows.map { $0.map { Badges.applied(to: $0, threads) } }
+                table.rows = table.rows.map { $0.map { Badges.applied(to: $0, threads, names, said: &said) } }
                 return .table(table)
             case .code, .image: return self
             }
@@ -41,11 +41,12 @@ enum Markdown {
         return cache
     }()
 
-    static func segments(_ text: String, threads: Threads = .shared) -> [Segment] {
-        // The threads there are decide what's a badge.
-        let key = "\(threads.version) \(text)" as NSString
+    static func segments(_ text: String, threads: Threads = .shared, names: PullRequestNames = .shared) -> [Segment] {
+        // The threads and pull requests there are decide what's a badge.
+        let key = "\(threads.version) \(names.version) \(text)" as NSString
         if let cached = cache.object(forKey: key) { return cached.segments }
-        let segments = parse(text).map { $0.with(threads) }
+        var said: Set<String> = []
+        let segments = parse(text).map { $0.with(threads, names, said: &said) }
         cache.setObject(Cached(segments), forKey: key)
         return segments
     }

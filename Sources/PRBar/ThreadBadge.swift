@@ -78,6 +78,8 @@ final class Threads: ObservableObject {
 extension NSAttributedString.Key {
     /// On a thread's badge: its id.
     static let threadBadge = NSAttributedString.Key("PRBarThreadBadge")
+    /// On a pull request's badge: its address.
+    static let pullRequestBadge = NSAttributedString.Key("PRBarPullRequestBadge")
     /// On what keeps a badge together with the punctuation after it, which isn't copied.
     static let badgeJoiner = NSAttributedString.Key("PRBarBadgeJoiner")
     /// On bold text, which older messages have for a thread's name.
@@ -85,37 +87,74 @@ extension NSAttributedString.Key {
 }
 
 enum Badges {
-    /// Turns thread names in `text` into badges: links to a thread, and bold text that is exactly the title of one.
-    static func applied(to text: NSAttributedString, _ threads: Threads) -> NSAttributedString {
-        var found: [(range: NSRange, id: String)] = []
+    private enum Subject {
+        case thread(String)
+        case pullRequest(PullRequestNames.Named, isRepeated: Bool)
+    }
+
+    /// Turns names in `text` into badges: links to a thread, bold text that is exactly the title of one, and
+    /// the numbers of pull requests. `said` has the pull requests the message already told about, which only
+    /// need their number after that.
+    static func applied(to text: NSAttributedString, _ threads: Threads, _ names: PullRequestNames, said: inout Set<String>) -> NSAttributedString {
+        var found: [(range: NSRange, subject: Subject)] = []
         let whole = NSRange(location: 0, length: text.length)
         text.enumerateAttribute(.link, in: whole) { value, range, _ in
-            if let url = value as? URL, let id = Threads.threadID(in: url) { found.append((range, id)) }
+            if let url = value as? URL, let id = Threads.threadID(in: url) { found.append((range, .thread(id))) }
         }
         text.enumerateAttribute(.strongText, in: whole) { value, range, _ in
             guard value != nil, !found.contains(where: { NSIntersectionRange($0.range, range).length > 0 }) else { return }
-            if let id = threads.thread(named: (text.string as NSString).substring(with: range)) { found.append((range, id)) }
+            if let id = threads.thread(named: (text.string as NSString).substring(with: range)) { found.append((range, .thread(id))) }
+        }
+        for (range, pr) in pullRequests(in: text, names) where !found.contains(where: { NSIntersectionRange($0.range, range).length > 0 }) {
+            found.append((range, .pullRequest(pr, isRepeated: !said.insert(pr.key).inserted)))
         }
         guard !found.isEmpty else { return text }
 
         let result = NSMutableAttributedString(attributedString: text)
-        for (range, id) in found.sorted(by: { $0.range.location > $1.range.location }) {
-            result.replaceCharacters(in: range, with: badge(text.attributedSubstring(from: range), id, isOpen: threads.titles[id] != nil))
+        for (range, subject) in found.sorted(by: { $0.range.location > $1.range.location }) {
+            let name = text.attributedSubstring(from: range)
+            let font = name.attribute(.font, at: 0, effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: Markdown.size)
+            switch subject {
+            case .thread(let id):
+                result.replaceCharacters(in: range, with: badge(name, ThreadBadgeCell(thread: id, title: name.string, font: font), [
+                    .threadBadge: id, .toolTip: name.string + (threads.titles[id] != nil ? "" : "\nNot open in T3 Code any more"),
+                ]))
+            case .pullRequest(let pr, let isRepeated):
+                result.replaceCharacters(in: range, with: badge(name, PullRequestBadgeCell(pr, isRepeated: isRepeated, font: font), [
+                    .pullRequestBadge: pr.url, .toolTip: "\(pr.title)\n\(pr.repo) #\(pr.number), opens on GitHub",
+                ]))
+            }
         }
         return result
     }
 
-    private static func badge(_ name: NSAttributedString, _ id: String, isOpen: Bool) -> NSAttributedString {
+    /// The pull requests `text` names by number or links to, in order.
+    private static func pullRequests(in text: NSAttributedString, _ names: PullRequestNames) -> [(NSRange, PullRequestNames.Named)] {
+        var found: [(NSRange, PullRequestNames.Named)] = []
+        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard let url = value as? URL, let (repo, number) = PullRequestNames.pullRequest(at: url),
+                  PullRequestNames.isOnlyNumber((text.string as NSString).substring(with: range)), let pr = names.find(repo: repo, number: number) else { return }
+            found.append((range, pr))
+        }
+        for mention in PullRequestNames.mentions(in: text.string) {
+            let attributes = text.attributes(at: mention.range.location, effectiveRange: nil)
+            let isCode = (attributes[.font] as? NSFont)?.fontDescriptor.symbolicTraits.contains(.monoSpace) == true
+            guard attributes[.link] == nil, !isCode, let pr = names.find(repo: mention.repo, number: mention.number) else { continue }
+            found.append((mention.range, pr))
+        }
+        return found.sorted { $0.0.location < $1.0.location }
+    }
+
+    private static func badge(_ name: NSAttributedString, _ cell: BadgeCell, _ own: [NSAttributedString.Key: Any]) -> NSAttributedString {
         var attributes = name.attributes(at: 0, effectiveRange: nil)
         for key in [.link, .strongText, .strikethroughStyle] as [NSAttributedString.Key] { attributes[key] = nil }
         let font = attributes[.font] as? NSFont ?? .systemFont(ofSize: Markdown.size)
 
         let attachment = NSTextAttachment()
-        attachment.attachmentCell = BadgeCell(thread: id, title: name.string, font: font)
+        attachment.attachmentCell = cell
         attributes[.attachment] = attachment
-        attributes[.threadBadge] = id
         attributes[.cursor] = NSCursor.pointingHand
-        attributes[.toolTip] = name.string + (isOpen ? "" : "\nNot open in T3 Code any more")
+        attributes.merge(own) { $1 }
         let badge = NSMutableAttributedString(string: "\u{FFFC}", attributes: attributes)
         badge.append(NSAttributedString(string: "\u{2060}", attributes: [.font: font, .badgeJoiner: true]
             .merging(attributes.filter { $0.key == .paragraphStyle }) { a, _ in a }))
@@ -124,8 +163,8 @@ enum Badges {
 
     static func has(_ text: NSAttributedString) -> Bool {
         var found = false
-        text.enumerateAttribute(.threadBadge, in: NSRange(location: 0, length: text.length)) { id, _, stop in
-            if id != nil { (found, stop.pointee) = (true, true) }
+        text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length)) { value, _, stop in
+            if (value as? NSTextAttachment)?.attachmentCell is BadgeCell { (found, stop.pointee) = (true, true) }
         }
         return found
     }
@@ -135,7 +174,7 @@ enum Badges {
         var plain = ""
         text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, range, _ in
             if let cell = (attributes[.attachment] as? NSTextAttachment)?.attachmentCell as? BadgeCell {
-                plain += cell.threadTitle
+                plain += cell.copied
             } else if attributes[.badgeJoiner] == nil {
                 plain += (text.string as NSString).substring(with: range)
             }
@@ -156,23 +195,31 @@ private enum BadgeLook {
     static func dot(_ state: Indicator?) -> NSColor { state?.nsColor ?? .tertiaryLabelColor }
 }
 
-/// A thread's name as one piece in a text: it moves to the next line whole, and is shortened when it's wider than one.
-final class BadgeCell: NSTextAttachmentCell {
-    let thread: String
-    let threadTitle: String
+/// A name as one piece in a text: it moves to the next line whole, and is shortened when it's wider than one.
+class BadgeCell: NSTextAttachmentCell {
+    let label: String
     private let name: NSFont
     private let line: NSFont
     /// Room between the badge and the words beside it.
     private static let margin: CGFloat = 1
 
-    init(thread: String, title: String, font: NSFont) {
-        self.thread = thread
-        threadTitle = title
+    /// What stands for it in copied text.
+    var copied: String { label }
+    var isOpen: Bool { true }
+    /// The room for what's in front of the name.
+    var markWidth: CGFloat { BadgeLook.dot }
+    var widest: CGFloat { .greatestFiniteMagnitude }
+
+    /// Draws what's in front of the name, around `middle` on its left edge.
+    func drawMark(at middle: NSPoint) {}
+
+    init(label: String, font: NSFont) {
+        self.label = label
         line = font
         let weight: NSFont.Weight = font.pointSize > Markdown.size ? .semibold : .medium
         name = .systemFont(ofSize: font.pointSize - 0.5, weight: weight)
         super.init()
-        setAccessibilityLabel(title)
+        setAccessibilityLabel(label)
     }
 
     required init(coder: NSCoder) { fatalError("not used") }
@@ -180,9 +227,9 @@ final class BadgeCell: NSTextAttachmentCell {
     private var height: CGFloat { ceil(line.ascender - line.descender) + 4 }
 
     override func cellSize() -> NSSize {
-        let text = (threadTitle as NSString).size(withAttributes: [.font: name]).width
-        let width = BadgeLook.leading + BadgeLook.dot + BadgeLook.gap + text + BadgeLook.trailing
-        return NSSize(width: ceil(width) + 2 * Self.margin, height: height + 2)
+        let text = (label as NSString).size(withAttributes: [.font: name]).width
+        let width = BadgeLook.leading + markWidth + BadgeLook.gap + text + BadgeLook.trailing
+        return NSSize(width: min(ceil(width) + 2 * Self.margin, widest), height: height + 2)
     }
 
     override func cellBaselineOffset() -> NSPoint { NSPoint(x: 0, y: floor(line.descender) - 3) }
@@ -197,19 +244,17 @@ final class BadgeCell: NSTextAttachmentCell {
     }
 
     override func draw(withFrame frame: NSRect, in view: NSView?) {
-        let state = Threads.shared.states[thread], isOpen = state != nil
         let badge = frame.insetBy(dx: Self.margin, dy: 1)
         BadgeLook.fill(isOpen: isOpen).setFill()
         NSBezierPath(roundedRect: badge, xRadius: 6, yRadius: 6).fill()
 
-        BadgeLook.dot(state).setFill()
-        NSBezierPath(ovalIn: NSRect(x: badge.minX + BadgeLook.leading, y: badge.midY - BadgeLook.dot / 2, width: BadgeLook.dot, height: BadgeLook.dot)).fill()
+        drawMark(at: NSPoint(x: badge.minX + BadgeLook.leading, y: badge.midY))
 
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
-        let x = badge.minX + BadgeLook.leading + BadgeLook.dot + BadgeLook.gap
+        let x = badge.minX + BadgeLook.leading + markWidth + BadgeLook.gap
         let height = ceil(name.ascender - name.descender)
-        (threadTitle as NSString).draw(
+        (label as NSString).draw(
             with: NSRect(x: x, y: badge.midY - height / 2, width: badge.maxX - BadgeLook.trailing - x + 1, height: height),
             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
             attributes: [.font: name, .foregroundColor: BadgeLook.text(isOpen: isOpen), .paragraphStyle: style])
@@ -221,6 +266,58 @@ final class BadgeCell: NSTextAttachmentCell {
 
     /// The text view handles clicks, so a badge can be selected like the words around it.
     override func wantsToTrackMouse() -> Bool { false }
+}
+
+/// A thread's name, with a dot for how it's doing.
+final class ThreadBadgeCell: BadgeCell {
+    let thread: String
+
+    init(thread: String, title: String, font: NSFont) {
+        self.thread = thread
+        super.init(label: title, font: font)
+    }
+
+    required init(coder: NSCoder) { fatalError("not used") }
+
+    override var isOpen: Bool { Threads.shared.states[thread] != nil }
+
+    override func drawMark(at middle: NSPoint) {
+        BadgeLook.dot(Threads.shared.states[thread]).setFill()
+        NSBezierPath(ovalIn: NSRect(x: middle.x, y: middle.y - BadgeLook.dot / 2, width: BadgeLook.dot, height: BadgeLook.dot)).fill()
+    }
+}
+
+/// A pull request's number with what it changes, and GitHub's icon for whether it's open or merged.
+final class PullRequestBadgeCell: BadgeCell {
+    private let pr: PullRequestNames.Named
+
+    init(_ pr: PullRequestNames.Named, isRepeated: Bool, font: NSFont) {
+        self.pr = pr
+        super.init(label: isRepeated ? "#\(pr.number)" : "#\(pr.number) \(pr.title)", font: font)
+        setAccessibilityLabel("Pull request \(pr.number), \(pr.title)")
+    }
+
+    required init(coder: NSCoder) { fatalError("not used") }
+
+    override var copied: String { "#\(pr.number)" }
+    override var markWidth: CGFloat { 11 }
+    /// Enough to say what it is, without filling the line of a wide window.
+    override var widest: CGFloat { 380 }
+
+    override func drawMark(at middle: NSPoint) {
+        let state = PullRequestNames.shared.states[pr.key] ?? pr.state
+        let (symbol, color): (String, NSColor) = switch state {
+        case .open: ("arrow.triangle.pull", .systemGreen)
+        case .draft: ("arrow.triangle.pull", .systemGray)
+        case .merged: ("arrow.triangle.merge", .systemPurple)
+        case .closed: ("arrow.triangle.pull", .systemRed)
+        }
+        let look = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold).applying(.init(paletteColors: [color]))
+        guard let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(look) else { return }
+        let size = image.size
+        image.draw(in: NSRect(x: middle.x + (markWidth - size.width) / 2, y: middle.y - size.height / 2, width: size.width, height: size.height),
+                   from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
 }
 
 /// A thread's name as a badge, outside of a text.

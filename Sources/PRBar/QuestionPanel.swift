@@ -5,6 +5,7 @@ import SwiftUI
 struct QuestionPanel: View {
     let set: QuestionSet
     @ObservedObject var answers: Answers
+    @ObservedObject private var names = PullRequestNames.shared
     /// Off where something around it already says that it's answered.
     var showsOutcome = true
 
@@ -46,7 +47,7 @@ struct QuestionPanel: View {
     @ViewBuilder private func question(_ question: QuestionSet.Question) -> some View {
         let answer = draft.answers[question.id] ?? QuestionAnswer()
         HStack(alignment: .firstTextBaseline) {
-            if Threads.hasLinks(question.text) {
+            if Threads.hasLinks(question.text) || names.isMentioned(in: question.text) {
                 MessageText(text: "**\(question.text)**")
             } else {
                 Text(markdown(question.text)).font(.system(size: 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true)

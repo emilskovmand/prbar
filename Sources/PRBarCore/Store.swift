@@ -57,6 +57,8 @@ package final class Store: ObservableObject {
     /// All your PRs on GitHub, including ones from other computers, which aren't published.
     var prs: [PullRequest] = []
     private(set) var mergedPRs: [PullRequest] = []
+    /// Every PR read from GitHub: yours, also from other computers, and the ones to review.
+    package var knownPRs: [PullRequest] { prs + mergedPRs + reviewRequested.map(\.pr) + reviewUpdated.map(\.pr) }
     var localAgents: [Agent] = []
     private(set) var codexAgents: [Agent] = []
     private(set) var antigravityAgents: [Agent] = []

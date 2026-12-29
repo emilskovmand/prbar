@@ -9,6 +9,7 @@ struct MessageText: View {
     var quote: ((String) -> Void)? = nil
     /// Badges follow how their threads are doing.
     @ObservedObject private var threads = Threads.shared
+    @ObservedObject private var names = PullRequestNames.shared
 
     init(text: String, quote: ((String) -> Void)? = nil) {
         self.text = text
@@ -130,18 +131,25 @@ private struct SelectableText: NSViewRepresentable {
             textStorage.map { Badges.plain($0.attributedSubstring(from: selectedRange())) } ?? ""
         }
 
-        /// The thread whose badge is at a point in the view.
-        func badge(at point: NSPoint) -> String? {
+        /// Opens what the badge at a point in the view is about.
+        private func openBadge(at point: NSPoint) {
+            guard let badge = badge(at: point) else { return }
+            if let id = badge[.threadBadge] as? String { Threads.shared.opening = id }
+            if let url = badge[.pullRequestBadge] as? URL { Browser.open(url, activate: true) }
+        }
+
+        /// The attributes of the badge at a point in the view.
+        func badge(at point: NSPoint) -> [NSAttributedString.Key: Any]? {
             guard let layoutManager, let textContainer, let textStorage, textStorage.length > 0 else { return nil }
             let glyph = layoutManager.glyphIndex(for: point, in: textContainer)
             guard layoutManager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: textContainer).insetBy(dx: -2, dy: 0).contains(point) else { return nil }
-            return textStorage.attribute(.threadBadge, at: layoutManager.characterIndexForGlyph(at: glyph), effectiveRange: nil) as? String
+            return textStorage.attributes(at: layoutManager.characterIndexForGlyph(at: glyph), effectiveRange: nil)
         }
 
         override func mouseDown(with event: NSEvent) {
             // Returns when the mouse is let go, with what was selected.
             super.mouseDown(with: event)
-            if selectedRange().length == 0, let id = badge(at: convert(event.locationInWindow, from: nil)) { Threads.shared.opening = id }
+            if selectedRange().length == 0 { openBadge(at: convert(event.locationInWindow, from: nil)) }
         }
 
         /// Selecting in another message, or writing, ends this selection.

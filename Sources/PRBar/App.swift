@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.renderTitle()
             self.notifier.update()
+            PullRequestNames.shared.update(self.store.knownPRs)
             self.ceo.agentsChanged(self.store.agents, merged: Set(self.store.merged.map(\.id)))
         }
         notifier.start()
