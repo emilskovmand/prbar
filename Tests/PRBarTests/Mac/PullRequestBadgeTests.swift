@@ -28,7 +28,7 @@ final class PullRequestBadgeTests: XCTestCase {
     }
 
     private func pr(_ number: Int, _ title: String = "Fix the sync job") -> PullRequest {
-        PullRequest(repo: "acme/shop", number: number, title: title, url: URL(string: "https://github.com/acme/shop/pull/\(number)")!, isDraft: false, headRef: "b",
+        PullRequest(repo: "Acme/shop", number: number, title: title, url: URL(string: "https://github.com/acme/shop/pull/\(number)")!, isDraft: false, headRef: "b",
                     reviewDecision: nil, mergeable: "MERGEABLE", unresolvedThreads: 0, checksPassed: 1, checksFailed: 0, checksPending: 0)
     }
 
@@ -65,7 +65,7 @@ final class PullRequestBadgeTests: XCTestCase {
         }
         XCTAssertEqual(badges("#400, #12 and #5000", names), [], "not known yet")
         RunLoop.main.run(until: Date().addingTimeInterval(0.6))
-        XCTAssertEqual(asked, [["acme/shop#400"]], "numbers far from the newest are left alone")
+        XCTAssertEqual(asked, [["Acme/shop#400"]], "spelled as GitHub does; numbers far from the newest are left alone")
         XCTAssertEqual(badges("#400, #12 and #5000", names), ["#400 Older one"])
         RunLoop.main.run(until: Date().addingTimeInterval(0.5))
         XCTAssertEqual(asked.count, 1)

@@ -28,6 +28,8 @@ final class PullRequestNames: ObservableObject {
     private var listed: Set<String> = []
     /// The repositories they're in, with the highest number seen in each.
     private var repos: [String: Int] = [:]
+    /// Their names as GitHub spells them, which its lookup by address insists on.
+    private var spelling: [String: String] = [:]
     /// When GitHub was asked about one, by key, also when it doesn't exist.
     private var asked: [String: Date] = [:]
     private var wanted: Set<String> = []
@@ -54,6 +56,7 @@ final class PullRequestNames: ObservableObject {
         guard known != self.known else { return }
         let changed = known.mapValues(\.title) != self.known.mapValues(\.title)
         self.known = known
+        spelling = Dictionary(known.values.map { ($0.repo.lowercased(), $0.repo) }, uniquingKeysWith: { a, _ in a })
         repos = Dictionary(known.values.map { ($0.repo.lowercased(), $0.number) }, uniquingKeysWith: max)
         if changed { version += 1 }
         states = known.mapValues(\.state)
@@ -65,6 +68,7 @@ final class PullRequestNames: ObservableObject {
     /// only one with that number; ones PRBar doesn't know yet are looked up, and get their badge after that.
     func find(repo: String?, number: Int) -> Named? {
         if let repo {
+            if spelling[repo.lowercased()] == nil { spelling[repo.lowercased()] = repo }
             want([Self.key(repo, number)])
             return known[Self.key(repo, number)]
         }
@@ -96,8 +100,12 @@ final class PullRequestNames: ObservableObject {
         let keys = Array(wanted.sorted().prefix(50))
         wanted.subtract(keys)
         asking = true
+        let spelled = keys.map { key -> String in
+            let split = key.split(separator: "#").map(String.init)
+            return split.count == 2 ? "\(spelling[split[0]] ?? split[0])#\(split[1])" : key
+        }
         queue.async { [weak self] in
-            let found = Result { try lookUp(keys) }
+            let found = Result { try lookUp(spelled) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.asking = false
