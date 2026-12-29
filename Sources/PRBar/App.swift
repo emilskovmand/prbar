@@ -80,8 +80,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// A click on the Dock icon, which PRBar only has while the Agents window is fullscreen.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        !agentsWindow.goToFullScreen()
+    }
+
     @objc private func togglePanel() {
-        if panel.isVisible { panel.hide() } else { showPanel() }
+        if panel.isVisible { panel.hide() } else if !agentsWindow.goToFullScreen() { showPanel() }
     }
 
     private func showPanel() {
@@ -97,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var unread = 0
 
     private func showUnread() {
-        unread = AgentsWindowVisibility.shared.visible ? 0 : ceo.unreadCount
+        unread = AgentsWindowVisibility.shared.looking ? 0 : ceo.unreadCount
         let latest = unread == 0 ? nil : ceo.latestUnread
         if navigator.fromCEO?.text != latest.map(Threads.withoutLinks) || (navigator.fromCEO?.count ?? 0) != unread {
             navigator.fromCEO = latest.map { (Threads.withoutLinks($0), unread) }

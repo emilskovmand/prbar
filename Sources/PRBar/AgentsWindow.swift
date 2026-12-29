@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 final class AgentsWindowVisibility: ObservableObject {
     static let shared = AgentsWindowVisibility()
     @Published fileprivate(set) var visible = false
+    /// It's the window you're in. One that stays open on another screen can be seen without you looking at it.
+    @Published fileprivate(set) var looking = false
 }
 
 /// The Agents window: the chat with the CEO on the left, and what every agent is working on to the right.
@@ -21,6 +23,7 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
     private var normalFrame: NSRect?
     /// Sliding into or out of fullscreen, when macOS makes another app active for a moment.
     private var changesFullScreen = false
+    private var isOpened = false
 
     private lazy var window: NSWindow = {
         // Room for two agents side by side, on a screen that has it.
@@ -49,13 +52,35 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Makes PRBar the app you're in. Plain `activate()` is only a request, which macOS turns down after a click
+    /// on the menu bar icon or a key in the panel. The window then opens without getting your keys, and one
+    /// in another Space stays there.
+    private static func activate() { NSApp.activate(ignoringOtherApps: true) }
+
+    private var isFullScreen: Bool { window.styleMask.contains(.fullScreen) }
+
+    /// Goes to the window when it's fullscreen in a Space you're not in, and says whether it was.
+    func goToFullScreen() -> Bool {
+        // The window isn't made before you open it.
+        guard isOpened, window.isVisible, isFullScreen, !window.isOnActiveSpace else { return false }
+        show()
+        return true
+    }
+
     func show() {
+        isOpened = true
         Self.installMenu()
+        // Fullscreen, it has a Space of its own to go to.
+        if window.isVisible, isFullScreen {
+            Self.activate()
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
         // On top of an app in fullscreen, where the menu bar was clicked, instead of sliding to the desktop.
         // An app with a Dock icon can't do that.
         if !window.isVisible { NSApp.setActivationPolicy(.accessory) }
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        NSApp.activate()
+        Self.activate()
         changesFullScreen = false
         if let normalFrame, !window.styleMask.contains(.fullScreen) {
             window.setFrame(normalFrame, display: false)
@@ -69,18 +94,16 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
         // Some clicks, such as on another menu bar icon, leave PRBar the active app.
         if clickMonitor == nil {
             clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-                guard let self else { return }
-                // On its own screen, a fullscreen window only leaves the menu bar and the Dock to click on.
-                if self.window.styleMask.contains(.fullScreen), self.window.frame.contains(NSEvent.mouseLocation) { return }
-                self.clickedOutside()
+                self?.clickedOutside()
             }
         }
     }
 
     /// Hides the window like the menu bar panel. It's only taken off the screen, so it comes back as it
-    /// was, and the CEO keeps working. While you approve the CEO in the browser it stays.
+    /// was, and the CEO keeps working. While you approve the CEO in the browser it stays, and so does a
+    /// fullscreen window: it's in nobody's way in its own Space, and only you take it out of there.
     private func clickedOutside() {
-        guard window.isVisible, !changesFullScreen, ceo.connection != .connecting else { return }
+        guard window.isVisible, !isFullScreen, !changesFullScreen, ceo.connection != .connecting else { return }
         // The click may start dragging an image over here, so wait and see where the mouse is let go.
         guard NSEvent.pressedMouseButtons & 1 == 0 else {
             if dragWait == nil { waitForDrag() }
@@ -97,7 +120,7 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
             self.dragWait = nil
             let dropped = NSPasteboard(name: .drag).changeCount != drags && self.window.frame.contains(NSEvent.mouseLocation)
             if dropped {
-                NSApp.activate()
+                Self.activate()
                 self.window.makeKeyAndOrderFront(nil)
             } else if !NSApp.isActive || !self.window.frame.contains(NSEvent.mouseLocation) {
                 self.hide()
@@ -106,26 +129,26 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
     }
 
     private func hide() {
-        guard window.isVisible else { return }
-        if window.styleMask.contains(.fullScreen) {
-            // Leaving fullscreen the usual way slides to the desktop, away from the app you went to.
-            window.close()
-        } else {
-            window.orderOut(nil)
-        }
+        guard window.isVisible, !isFullScreen else { return }
+        window.orderOut(nil)
         hidden()
     }
 
     func windowWillEnterFullScreen(_ notification: Notification) {
         changesFullScreen = true
         normalFrame = window.frame
-        // Fullscreen, an app without a Dock icon gets no menu bar, not even with the mouse at the top.
+        // Fullscreen, an app without a Dock icon gets no menu bar, not even with the mouse at the top. The
+        // icon stays for as long as the window is fullscreen, so ⌘-Tab and the Dock lead back to it.
         NSApp.setActivationPolicy(.regular)
     }
 
     func windowWillExitFullScreen(_ notification: Notification) { changesFullScreen = true }
 
-    func windowDidEnterFullScreen(_ notification: Notification) { stayInFront() }
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        // It stays in its Space when you go to another one.
+        window.collectionBehavior = .fullScreenPrimary
+        stayInFront()
+    }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
         stayInFront()
@@ -140,6 +163,7 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenPrimary]
         guard window.isVisible else { return changesFullScreen = false }
         normalFrame = nil
         stayInFront()
@@ -161,11 +185,22 @@ final class AgentsWindow: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) { hidden() }
 
+    func windowDidBecomeKey(_ notification: Notification) { updateLooking() }
+
+    func windowDidResignKey(_ notification: Notification) { updateLooking() }
+
+    /// New messages stay marked while you look at them, and count as read when you're done.
+    private func updateLooking() {
+        let looking = AgentsWindowVisibility.shared.visible && (window.isKeyWindow || window.attachedSheet != nil)
+        guard looking != AgentsWindowVisibility.shared.looking else { return }
+        AgentsWindowVisibility.shared.looking = looking
+        if !looking { ceo.markRead() }
+    }
+
     private func setVisible(_ visible: Bool) {
+        defer { updateLooking() }
         guard visible != AgentsWindowVisibility.shared.visible else { return }
         AgentsWindowVisibility.shared.visible = visible
-        // New messages stay marked while you look at them.
-        if !visible { ceo.markRead() }
         timer?.invalidate()
         timer = nil
         guard visible else { return }
