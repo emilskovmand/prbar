@@ -283,6 +283,22 @@ final class ProofTests: XCTestCase {
         XCTAssertEqual(read(store()).proofs.first?.freshness, .current, "a new one counts from the code as it is now")
     }
 
+    func testAnswersANewHandoverRightAway() throws {
+        let repo = dir.url.appendingPathComponent("repo")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        try git("init", "-q", "-b", "main", in: repo)
+        try git("commit", "-q", "--allow-empty", "-m", "Start", in: repo)
+        try thread("a")
+        let running = store()
+        let place = try proof("a", Self.number + #","folder":"\#(repo.path)","base":"main"}"#)
+        XCTAssertEqual(read(running).proofs.first?.freshness, .current)
+
+        try FileManager.default.removeItem(at: place.appendingPathComponent("check.txt"))
+        try proof("a", Self.number + #","folder":"\#(repo.path)","base":"main","how":"again"}"#)
+        XCTAssertEqual(read(running).proofs.first?.freshness, .current, "without waiting for the next look at the code")
+        XCTAssertTrue(try check(place).hasPrefix("OK"), "also when the agent removed the last answer")
+    }
+
     // MARK: Asking
 
     private func linked(_ id: String) -> Store.LinkedAgent {

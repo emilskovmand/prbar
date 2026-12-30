@@ -289,8 +289,8 @@ struct ProofDetails: View {
         if let slot = slots.first(where: { $0.id == picked }) ?? slots.first {
             VStack(alignment: .leading, spacing: 10) {
                 if slots.count > 1 { SlotPicker(slots: slots, shown: slot.id) { picked = $0 } }
-                ScrollView {
-                    if let proof = slot.proof { details(slot, proof) } else { NoProof(slot: slot, isSmall: false) }
+                Group {
+                    if let proof = slot.proof { details(slot, proof) } else { ScrollView { NoProof(slot: slot, isSmall: false) } }
                 }
                 .id(slot.id)
             }
@@ -298,41 +298,80 @@ struct ProofDetails: View {
         }
     }
 
+    /// What the agent says and what PRBar checked are always in view: the pictures get smaller for it, and
+    /// scroll by themselves when that's not enough.
     private func details(_ slot: ProofStore.Slot, _ proof: Proof) -> some View {
-        let images = proof.images.map { URL(fileURLWithPath: $0.path) }
-        func show(_ shot: T3Work.Shot) { ImageViewer.shared.show(URL(fileURLWithPath: shot.path), among: images) }
-        return VStack(alignment: .leading, spacing: 12) {
-            Text(proof.change).font(.system(size: 17, weight: .semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if proof.freshness == .changed { Changed(slot: slot) }
-            if !proof.main.isEmpty { box(PairView(pair: proof.main, imageHeight: 420, show: show)) }
-            HStack(alignment: .top, spacing: 22) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(proof.isFound ? "From its message" : "The agent says").fontWeight(.semibold)
-                    if proof.isFound { Text("PRBar took this out of what the agent wrote.").foregroundStyle(.secondary) }
-                    if let nothing = proof.nothingToCompare { Text("Nothing to compare. \(nothing)") }
-                    if let tally = proof.tally, let result = ProofText.result(tally) { Text(result) }
-                    if let how = proof.how { Text(ProofText.capital(ProofText.sentence(how))).foregroundStyle(.secondary) }
-                    ForEach(ProofText.weak(proof), id: \.self) { Text($0).foregroundStyle(.orange) }
+        ViewThatFits(in: .vertical) {
+            ForEach([420, 330, 240] as [CGFloat], id: \.self) { height in
+                VStack(alignment: .leading, spacing: 12) {
+                    comparison(slot, proof, imageHeight: height)
+                    trust(slot, proof)
+                    more(proof)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("PRBar checked").fontWeight(.semibold)
-                    Text("\(ProofText.checks(slot, store, isSentence: true))").foregroundStyle(.secondary)
-                    Text(ProofText.code(proof)).foregroundStyle(proof.freshness == .changed ? .orange : .secondary)
-                    if !images.isEmpty { Text("The pictures are saved on this Mac.").foregroundStyle(.secondary) }
-                    if let address = slot.pr?.url { Button("Open \(slot.label) on GitHub") { Browser.open(address, activate: true) }.buttonStyle(.link) }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .font(.system(size: 13))
-            .textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
-            if !proof.more.isEmpty {
-                Text("More comparisons").font(.system(size: 13, weight: .semibold)).padding(.top, 4)
-                ForEach(Array(proof.more.enumerated()), id: \.offset) { _, pair in box(PairView(pair: pair, imageHeight: 320, show: show)) }
+            VStack(alignment: .leading, spacing: 12) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        comparison(slot, proof, imageHeight: 330)
+                        more(proof)
+                    }
+                    .padding(.trailing, 2)
+                }
+                .frame(minHeight: 150, idealHeight: 150, maxHeight: .infinity)
+                trust(slot, proof)
+            }
+            // A very small window.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    trust(slot, proof)
+                    comparison(slot, proof, imageHeight: 240)
+                    more(proof)
+                }
+                .padding(.trailing, 2)
             }
         }
-        .padding(.trailing, 2)
+    }
+
+    @ViewBuilder private func comparison(_ slot: ProofStore.Slot, _ proof: Proof, imageHeight: CGFloat) -> some View {
+        Text(proof.change).font(.system(size: 17, weight: .semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        if proof.freshness == .changed { Changed(slot: slot) }
+        if !proof.main.isEmpty { box(PairView(pair: proof.main, imageHeight: imageHeight, show: { show($0, of: proof) })) }
+    }
+
+    private func trust(_ slot: ProofStore.Slot, _ proof: Proof) -> some View {
+        HStack(alignment: .top, spacing: 22) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(proof.isFound ? "From its message" : "The agent says").fontWeight(.semibold)
+                if proof.isFound { Text("PRBar took this out of what the agent wrote.").foregroundStyle(.secondary) }
+                if let nothing = proof.nothingToCompare { Text("Nothing to compare. \(nothing)") }
+                if let tally = proof.tally, let result = ProofText.result(tally) { Text(result) }
+                if let how = proof.how { Text(ProofText.capital(ProofText.sentence(how))).foregroundStyle(.secondary) }
+                ForEach(ProofText.weak(proof), id: \.self) { Text($0).foregroundStyle(.orange) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 5) {
+                Text("PRBar checked").fontWeight(.semibold)
+                Text("\(ProofText.checks(slot, store, isSentence: true))").foregroundStyle(.secondary)
+                Text(ProofText.code(proof)).foregroundStyle(proof.freshness == .changed ? .orange : .secondary)
+                if !proof.images.isEmpty { Text("The pictures are saved on this Mac.").foregroundStyle(.secondary) }
+                if let address = slot.pr?.url { Button("Open \(slot.label) on GitHub") { Browser.open(address, activate: true) }.buttonStyle(.link) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.system(size: 13))
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private func more(_ proof: Proof) -> some View {
+        if !proof.more.isEmpty {
+            Text("More comparisons").font(.system(size: 13, weight: .semibold)).padding(.top, 4)
+            ForEach(Array(proof.more.enumerated()), id: \.offset) { _, pair in box(PairView(pair: pair, imageHeight: 320, show: { show($0, of: proof) })) }
+        }
+    }
+
+    private func show(_ shot: T3Work.Shot, of proof: Proof) {
+        ImageViewer.shared.show(URL(fileURLWithPath: shot.path), among: proof.images.map { URL(fileURLWithPath: $0.path) })
     }
 
     private func box(_ pair: PairView) -> some View {

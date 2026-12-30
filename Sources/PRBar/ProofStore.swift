@@ -249,9 +249,11 @@ final class ProofStore: ObservableObject {
     private func answer(_ place: URL, _ problems: [String]) {
         let text = problems.isEmpty ? "OK. PRBar shows this before and after now.\n"
             : "Fix these in proof.json:\n" + problems.map { "- \($0)\n" }.joined()
-        guard checked[place.path] != text else { return }
+        let file = place.appendingPathComponent(Self.checkName)
+        // An agent may remove the last answer to wait for the next one.
+        guard checked[place.path] != text || !FileManager.default.fileExists(atPath: file.path) else { return }
         checked[place.path] = text
-        try? Data(text.utf8).write(to: place.appendingPathComponent(Self.checkName), options: .atomic)
+        try? Data(text.utf8).write(to: file, options: .atomic)
     }
 
     // MARK: The code it's about
@@ -290,7 +292,8 @@ final class ProofStore: ObservableObject {
             latest = ProofCode.state(of: head, base: notes.base, repository: repository)
             if latest != nil { notes.compared = head }
         } else {
-            guard now.timeIntervalSince(comparedAt[proof.id] ?? .distantPast) > 60, let folder = notes.folder else { return }
+            // Once a minute, and right away for one that was just handed over.
+            guard notes.freshness == nil || now.timeIntervalSince(comparedAt[proof.id] ?? .distantPast) > 60, let folder = notes.folder else { return }
             comparedAt[proof.id] = now
             latest = ProofCode.state(of: folder, base: notes.base)
         }
