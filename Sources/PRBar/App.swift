@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.renderTitle()
             self.notifier.update()
             PullRequestNames.shared.update(self.store.knownPRs)
+            self.ceo.proofs.update(self.store.agents.map(\.agent), github: self.store.knownPRs)
             self.ceo.agentsChanged(self.store.agents, merged: Set(self.store.merged.map(\.id)))
         }
         notifier.start()
@@ -51,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ceoChanges = ceo.objectWillChange.merge(with: AgentsWindowVisibility.shared.objectWillChange)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.showUnread() }
+        ceo.startProofs()
         ceo.startWatching()
         showUnread()
 

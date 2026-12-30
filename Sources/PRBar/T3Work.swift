@@ -52,10 +52,7 @@ final class T3Work {
         for id in threadIDs {
             var summary = Summary()
             summary.shots = try shots(id, db)
-            summary.latest = try db.rows("""
-                SELECT json_extract(payload_json, '$.text') FROM orchestration_v2_projection_turn_items
-                WHERE thread_id = ? AND type = 'assistant_message' ORDER BY ordinal DESC LIMIT 1
-                """, [id]) { $0.text(0) }.first ?? nil
+            summary.latest = try lastMessage(in: id, db)
             summary.requests = open.filter { $0.thread == id }.map(\.id)
             summary.needsPermission = open.contains { $0.thread == id && $0.kind != "user_input" }
             summary.questions = try open.filter { $0.thread == id && $0.kind == "user_input" }.compactMap { try questions(request: $0.id, agent: id, db) }
@@ -84,6 +81,70 @@ final class T3Work {
             )
             SELECT id, title FROM up ORDER BY depth DESC LIMIT 1
             """, [threadID]) { ($0.text(0) ?? "", $0.text(1) ?? "") }.first
+    }
+
+    /// A pull request a thread opened or took over.
+    struct ThreadPR: Equatable {
+        /// "owner/repo#number", in lowercase.
+        let key: String
+        let url: URL?
+        let state: String?
+        let isDraft: Bool
+        /// "passing", "failing" or "pending".
+        let checks: String?
+        let base: String?
+        let mergedAt: Date?
+        /// When it was closed, merged or not.
+        var closedAt: Date? = nil
+
+        var number: Int { key.split(separator: "#").last.flatMap { Int($0) } ?? 0 }
+        var isOpen: Bool { state == "open" || state == nil }
+    }
+
+    /// The pull requests of these threads, also of ones that aren't open any more.
+    func pullRequests(of threadIDs: Set<String>) throws -> [String: [ThreadPR]] {
+        struct Link: Decodable {
+            struct Snapshot: Decodable {
+                let state, checksState, baseBranch, mergedAt, closedAt: String?
+                let isDraft: Bool?
+            }
+            let repository: String?
+            let number: Int?
+            let url: URL?
+            let source: String?
+            let snapshot: Snapshot?
+        }
+        let db = try Database(database)
+        var found: [String: [ThreadPR]] = [:]
+        for id in threadIDs {
+            let json = try db.rows("SELECT json_extract(payload_json, '$.pullRequests') FROM orchestration_v2_projection_threads WHERE thread_id = ?", [id]) { $0.text(0) }.first ?? nil
+            let links = json.flatMap { try? JSONDecoder().decode([Link].self, from: Data($0.utf8)) } ?? []
+            found[id] = links.compactMap { link in
+                // It links others too, such as the ones below its own in a stack.
+                guard let repo = link.repository, let number = link.number, link.source == "created" || link.source == "agent" else { return nil }
+                let now = link.snapshot
+                return ThreadPR(key: "\(repo.lowercased())#\(number)", url: link.url, state: now?.state, isDraft: now?.isDraft == true,
+                                checks: now?.checksState, base: now?.baseBranch, mergedAt: parseISO(now?.mergedAt), closedAt: parseISO(now?.closedAt))
+            }
+        }
+        return found
+    }
+
+    /// When a thread was settled, archived or deleted, or nil while it's open.
+    func closedAt(_ threadID: String) throws -> Date? {
+        try Database(database).rows("""
+            SELECT COALESCE(deleted_at, archived_at, json_extract(payload_json, '$.settledAt')) FROM orchestration_v2_projection_threads WHERE thread_id = ?
+            """, [threadID]) { parseISO($0.text(0)) }.first ?? nil
+    }
+
+    /// The last thing the agent wrote.
+    func lastMessage(in threadID: String) throws -> String? { try lastMessage(in: threadID, Database(database)) }
+
+    private func lastMessage(in threadID: String, _ db: Database) throws -> String? {
+        try db.rows("""
+            SELECT json_extract(payload_json, '$.text') FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ? AND type = 'assistant_message' ORDER BY ordinal DESC LIMIT 1
+            """, [threadID]) { $0.text(0) }.first ?? nil
     }
 
     /// The thread you looked at last in T3 Code.

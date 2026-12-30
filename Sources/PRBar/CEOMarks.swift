@@ -35,8 +35,11 @@ struct CEOMarks: Equatable {
     /// Threads you put it in charge of, and those you took back, by id.
     private(set) var charge: [String] = []
     private(set) var giveBack: [String] = []
+    /// Threads whose before and after goes with the answer, and those whose agent has to make one.
+    private(set) var showProof: [String] = []
+    private(set) var askProof: [String] = []
 
-    private static let pattern = try! NSRegularExpression(pattern: #"^\[(decision|answer|charge|give back|asked|say|why|words|replaces)(?:\s+([^\]]+))?\]\s*(.*)$"#,
+    private static let pattern = try! NSRegularExpression(pattern: #"^\[(decision|answer|charge|give back|ask proof|show proof|asked|say|why|words|replaces)(?:\s+([^\]]+))?\]\s*(.*)$"#,
                                                           options: .caseInsensitive)
 
     private static func mark(in line: String) -> (name: String, id: String?, value: String)? {
@@ -76,6 +79,9 @@ struct CEOMarks: Equatable {
             case "charge", "give back":
                 place = .text
                 if name == "charge" { charge.append(id ?? value) } else { giveBack.append(id ?? value) }
+            case "ask proof", "show proof":
+                place = .text
+                if name == "ask proof" { askProof.append(id ?? value) } else { showProof.append(id ?? value) }
             default:
                 guard !value.isEmpty else { continue }
                 switch place {

@@ -23,6 +23,8 @@ final class CEO: ObservableObject {
         var handover: Handover? = nil
         /// What the CEO answered an agent for you.
         var answered: OwnAnswer? = nil
+        /// The threads whose before and after goes with it.
+        var proofs: [String]? = nil
     }
 
     struct Handover: Codable, Equatable {
@@ -98,6 +100,8 @@ final class CEO: ObservableObject {
     let answers = Answers()
     /// What was decided, and the threads the CEO is in charge of.
     let ledger: Ledger
+    /// The before and after of the agents' work.
+    let proofs: ProofStore
     /// Agents you settle.
     let settler = Settler()
     /// The message in the chat to show, by its id, until the chat has scrolled there.
@@ -199,8 +203,9 @@ final class CEO: ObservableObject {
     private var timer: Timer?
 
     /// Without a `file`, the chat isn't kept.
-    init(file: URL? = ceoFolder.appendingPathComponent("chat.json"), chat: Chat? = nil) {
+    init(file: URL? = ceoFolder.appendingPathComponent("chat.json"), chat: Chat? = nil, proofs: ProofStore? = nil) {
         self.file = file
+        self.proofs = proofs ?? ProofStore(folder: file == nil ? nil : ProofStore.defaultFolder)
         ledger = Ledger(file: file?.deletingLastPathComponent().appendingPathComponent("decisions.json"))
         watchFile = file?.deletingLastPathComponent().appendingPathComponent("watch.json")
         imageFiles = CEOImages(folder: (file?.deletingLastPathComponent() ?? FileManager.default.temporaryDirectory).appendingPathComponent("images"))
@@ -355,6 +360,7 @@ final class CEO: ObservableObject {
         UserDefaults.standard.set(provider.rawValue, forKey: Self.providerKey)
 
         if let ledger = ledgerNote() { notes.append(ledger) }
+        if let proofs = proofNote() { notes.append(proofs) }
         let told = chat.told ?? []
         let withNews = told.isEmpty ? prompt : """
             [From PRBar, not the user: what you wrote to the user on your own since their last message, and what became of it]
@@ -393,7 +399,11 @@ final class CEO: ObservableObject {
             guard connection != .needed else { return }
             chat.begun = true
             let marks = CEOMarks(text)
-            if !marks.text.isEmpty { add(.reply(marks.text)) }
+            if !marks.text.isEmpty {
+                add(.reply(marks.text))
+                if !marks.showProof.isEmpty { chat.entries[chat.entries.count - 1].proofs = marks.showProof }
+            }
+            for thread in marks.askProof { askForProof(of: thread) }
             take(marks)
         case .toolCall(let id, let name, let input):
             chat.begun = true
@@ -598,6 +608,8 @@ final class CEO: ObservableObject {
                     }
                     news = CEONews(answer: written, about: watched, asked: asked, permissions: permissions)
                 }
+                let withoutProof = askForProofs(marks.askProof, about: watched)
+                if !withoutProof.isEmpty { news = CEONews(parts: (news?.parts ?? []) + withoutProof) }
                 message = answerAgents(marks.answers, about: watched, summaries, besides: news)
                 doneLooking()
                 deliver()
@@ -611,7 +623,7 @@ final class CEO: ObservableObject {
             }
         }
         do {
-            let question = Self.question(about: stopped, agents, summaries, chat: chat.entries, ledger: ledger)
+            let question = Self.question(about: stopped, agents, summaries, chat: chat.entries, ledger: ledger, proofs: proofs)
             look = try CEOSession(.look, on: provider, model: model.id, message: question, instructions: CEOInstructions.full(yours: instructions), onEvent: { [weak self] event in
                 switch event {
                 case .tools("needs-auth"):
@@ -767,7 +779,7 @@ final class CEO: ObservableObject {
     }
 
     static func question(about stopped: [String: CEOWatch.Stop], _ agents: [String: Store.LinkedAgent],
-                         _ summaries: [String: T3Work.Summary], chat: [Entry], ledger: Ledger = Ledger(file: nil)) -> String {
+                         _ summaries: [String: T3Work.Summary], chat: [Entry], ledger: Ledger = Ledger(file: nil), proofs: ProofStore = ProofStore(folder: nil)) -> String {
         let list = stopped.sorted { $0.key < $1.key }.compactMap { id, stop -> String? in
             guard let linked = agents[id] else { return nil }
             let thread = String(id.dropFirst(3))
@@ -789,6 +801,7 @@ final class CEO: ObservableObject {
                 if lines.count == 1 { lines.append("  Waits for the user.") }
             }
             lines += inChargeLines(of: thread, ledger)
+            lines += proofLines(of: thread, proofs, canAsk: stop == .finished)
             if let latest = summary?.latest { lines.append("  Its last message: \(latest.prefix(1500))") }
             return lines.joined(separator: "\n")
         }
@@ -814,8 +827,13 @@ final class CEO: ObservableObject {
             by its two to four answers as lines [option] <a short answer> | <what it means>. Write (Recommended) after the \
             answer you'd choose, if any. Keep the rest of the part short, and don't repeat the questions in it.
 
+            When finished work only waits for the user's go-ahead (to merge, or to commit or open a pull request) and it has no before \
+            and after yet, don't write about it. Put a line [ask proof <the thread's id>] in your answer instead, one for each such \
+            thread: PRBar asks the agent for it, once, and you hear about the thread again when it's done. If the agent was asked \
+            before, or says why there's nothing to compare, write to the user as usual.
+
             \(stopped.keys.contains { ledger.charge(of: String($0.dropFirst(3))) != nil } ? inChargeInstructions + "\n\n" : "")\
-            If the user doesn't have to act\(stopped.keys.contains { ledger.charge(of: String($0.dropFirst(3))) != nil } ? " and you answer no agent" : ""), answer with only the word \(nothing).
+            If the user doesn't have to act\(stopped.keys.contains { ledger.charge(of: String($0.dropFirst(3))) != nil } ? " and you answer no agent" : ""), and there is nothing to ask an agent for, answer with only the word \(nothing).
             """
     }
 
@@ -947,6 +965,14 @@ final class CEO: ObservableObject {
             }, onEnd: finish)
         } catch {
             finish(.other(Self.describe(error)))
+        }
+    }
+
+    /// Sends an agent a message of PRBar's own.
+    func askAgent(_ thread: String, _ message: String, _ done: @escaping (String?) -> Void) {
+        guard connection != .needed, connection != .connecting else { return done("Connect the CEO to T3 Code first; PRBar asks through it.") }
+        call("t3_thread_send", ["threadId": thread, "mode": "auto", "message": message], about: "An agent gets this message from PRBar.") { arrived, trouble in
+            done(arrived ? nil : trouble ?? "T3 Code didn't take the message")
         }
     }
 

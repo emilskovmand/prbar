@@ -248,6 +248,7 @@ struct AgentsView: View {
     @ObservedObject var ceo: CEO
     @ObservedObject private var ledger: Ledger
     @ObservedObject private var settler: Settler
+    @ObservedObject private var proofs: ProofStore
     @ObservedObject private var threads = Threads.shared
     @AppStorage(BoardSide.key) private var side = BoardSide.working
     /// Where the cards are.
@@ -264,6 +265,7 @@ struct AgentsView: View {
         self.ceo = ceo
         ledger = ceo.ledger
         settler = ceo.settler
+        proofs = ceo.proofs
     }
 
     /// Opens a thread's agent here. One that isn't open any more shows what was decided in it, or its chat in T3 Code.
@@ -282,7 +284,7 @@ struct AgentsView: View {
                 Divider()
                 board.overlay {
                     if let linked = store.agents.first(where: { $0.id == viewing }) {
-                        WorkViewer(linked: linked, summary: work.summary(of: linked.agent), answers: ceo.answers, ledger: ceo.ledger,
+                        WorkViewer(linked: linked, summary: work.summary(of: linked.agent), slots: slots(of: linked.agent), answers: ceo.answers, ledger: ceo.ledger,
                                    isInChat: ceo.hasEntry, showInChat: { ceo.showing = $0 }, takeBack: { ceo.takeBack(String(linked.id.dropFirst(3))) },
                                    settle: Settler.canSettle(linked.agent) ? { settleFromView(linked) } : nil) { shot in
                                 ceo.openInPRBar = OpenChat(place: .prbar, agent: linked.id, title: linked.agent.name,
@@ -301,6 +303,7 @@ struct AgentsView: View {
                 }
             }
         }
+        .environmentObject(proofs)
         .frame(minWidth: 720, minHeight: 420)
         .overlay { ImageOverlay(viewer: .shared) }
         .onChange(of: store.agents, initial: true) { _, agents in
@@ -358,6 +361,10 @@ struct AgentsView: View {
     private func arrange() {
         let next = Arrangement(Groups(store.agents), held: pointedAt == nil ? nil : places, kept: settler.kept, last: places)
         if next != places { places = next }
+    }
+
+    private func slots(of agent: Agent) -> [ProofStore.Slot] {
+        agent.id.hasPrefix("t3:") ? proofs.slots(of: String(agent.id.dropFirst(3))) : []
     }
 
     private func settleFromView(_ linked: Store.LinkedAgent) {
@@ -431,6 +438,8 @@ struct AgentsView: View {
                     ForEach(visible) { linked in
                         let entry = settler.entries[linked.id]
                         WorkCard(linked: linked, summary: entry?.summary ?? work.summary(of: linked.agent),
+                                 // While it works, you see how it's going instead.
+                                 slots: linked.agent.state == .working || linked.agent.runningSubagents > 0 ? [] : slots(of: linked.agent),
                                  startedByCEO: ceo.chat.started.contains(linked.id),
                                  ceoInCharge: ledger.charge(of: String(linked.id.dropFirst(3))) != nil,
                                  settling: entry?.fromView == true && store.agents.contains { $0.id == linked.id } ? nil : entry,
@@ -970,6 +979,11 @@ private struct PartView: View {
                 }
             }
             if !part.text.isEmpty { MessageText(text: part.text, quote: quote).opacity(part.outcome == nil ? 1 : 0.55) }
+            if part.outcome == nil {
+                ForEach(part.about, id: \.agent) { about in
+                    ChatProof(thread: about.threadID, asksForYes: CEORules.isYours(([part.text] + (part.questions?.questions.map(\.text) ?? [])).joined(separator: "\n")))
+                }
+            }
             if let set = part.questions, part.outcome == nil || answers.draft(set).status != .open {
                 QuestionPanel(set: set, answers: answers, showsOutcome: part.outcome == nil).padding(.top, 2)
             }
@@ -1108,6 +1122,7 @@ private struct EntryView: View {
             YourMessage(message: CEO.Message(text: text, quotes: entry.quotes ?? [], images: entry.images ?? [], open: entry.open))
         case .reply(let text):
             MessageText(text: text, quote: quote)
+            ForEach(entry.proofs ?? [], id: \.self) { ChatProof(thread: $0) }
         case .action(let action):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: action.failed ? "exclamationmark.triangle" : symbol(action.kind))

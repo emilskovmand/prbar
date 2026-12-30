@@ -58,6 +58,20 @@ enum ShotImages {
         return cache
     }()
 
+    private static let shapes = NSCache<NSString, NSNumber>()
+
+    /// Its width divided by its height, before the picture itself is loaded.
+    static func shape(of shot: T3Work.Shot) -> CGFloat {
+        if let known = shapes.object(forKey: shot.id as NSString) { return CGFloat(known.doubleValue) }
+        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: shot.path) as CFURL, nil),
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = info[kCGImagePropertyPixelWidth] as? Double, let height = info[kCGImagePropertyPixelHeight] as? Double, height > 0 else { return 1 }
+        // Turned on its side, as photos can be.
+        let shape = (info[kCGImagePropertyOrientation] as? Int ?? 1) > 4 ? height / width : width / height
+        shapes.setObject(NSNumber(value: shape), forKey: shot.id as NSString)
+        return shape
+    }
+
     static func cached(_ shot: T3Work.Shot, pixels: Int) -> NSImage? { cache.object(forKey: key(shot, pixels)) }
 
     static func load(_ shot: T3Work.Shot, pixels: Int) async -> NSImage? {

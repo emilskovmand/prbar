@@ -5,6 +5,8 @@ import SwiftUI
 struct WorkCard: View {
     let linked: Store.LinkedAgent
     let summary: T3Work.Summary
+    /// The before and after of its work, once it stopped working on it.
+    var slots: [ProofStore.Slot] = []
     let startedByCEO: Bool
     let ceoInCharge: Bool
     /// It's being settled, or just was.
@@ -19,17 +21,16 @@ struct WorkCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Button(action: view) {
-                preview
-                    .frame(maxWidth: .infinity)
-                    .background(Color.primary.opacity(0.05))
-                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(border, lineWidth: hovered ? 1.5 : 1))
-                    .contentShape(Rectangle())
+            Group {
+                if slots.isEmpty {
+                    Button(action: view) { framed(preview).contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                        .help("View the work")
+                        .accessibilityLabel("View the work of \(agent.name)")
+                } else {
+                    framed(ProofPanel(slots: slots, trailing: settle == nil ? 0 : 78, open: view))
+                }
             }
-            .buttonStyle(.plain)
-            .help("View the work")
-            .accessibilityLabel("View the work of \(agent.name)")
             .disabled(isLeaving)
             .opacity(isLeaving ? 0.35 : 1)
             .overlay(alignment: .topTrailing) {
@@ -61,6 +62,14 @@ struct WorkCard: View {
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
         .help(agent.name)
+    }
+
+    private func framed(_ content: some View) -> some View {
+        content
+            .frame(maxWidth: .infinity)
+            .background(Color.primary.opacity(0.05))
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(border, lineWidth: hovered ? 1.5 : 1))
     }
 
     private var isIdle: Bool { agent.state == .idle && agent.runningSubagents == 0 }
@@ -222,6 +231,7 @@ private struct WaitList: View {
 struct WorkViewer: View {
     let linked: Store.LinkedAgent
     let summary: T3Work.Summary
+    var slots: [ProofStore.Slot] = []
     @ObservedObject var answers: Answers
     @ObservedObject var ledger: Ledger
     let isInChat: (String) -> Bool
@@ -237,6 +247,8 @@ struct WorkViewer: View {
     @State private var picked: String?
     /// The questions that were open since you opened this, so you see how the last one was answered.
     @State private var asked: [QuestionSet] = []
+    /// Its screenshots, instead of the before and after of its work.
+    @State private var showsShots = false
     /// The decision you're correcting.
     @State private var correcting: String?
 
@@ -244,6 +256,7 @@ struct WorkViewer: View {
     private var charge: Charge? { linked.id.hasPrefix("t3:") ? ledger.charge(of: thread) : nil }
     private var hasDecisions: Bool { linked.id.hasPrefix("t3:") && !ledger.decisions(in: thread).isEmpty }
 
+    private var showsProof: Bool { !slots.isEmpty && !showsShots }
     private var shot: T3Work.Shot? { summary.shots.first { $0.id == picked } ?? summary.shots.first }
 
     /// The screenshot `step` places to the right of `picked` in the strip, stopping at the ends. Nil is the
@@ -270,11 +283,20 @@ struct WorkViewer: View {
             if let charge { ChargeStrip(charge: charge, takeBack: takeBack) }
             if hasDecisions {
                 DecisionList(thread: thread, ledger: ledger, isInChat: isInChat, show: showInChat, editing: $correcting)
-                    .frame(maxHeight: shot == nil ? 380 : 230, alignment: .top)
+                    .frame(maxHeight: showsProof ? 150 : shot == nil ? 380 : 230, alignment: .top)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if !slots.isEmpty, shot != nil {
+                Picker("Show", selection: $showsShots) {
+                    Text("Before and After").tag(false)
+                    Text("Screenshots").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+            }
             HStack(alignment: .top, spacing: 16) {
-                if let shot {
+                if showsProof {
+                    ProofDetails(slots: slots)
+                } else if let shot {
                     Button { ImageViewer.shared.show(URL(fileURLWithPath: shot.path), among: summary.shots.map { URL(fileURLWithPath: $0.path) }) } label: {
                         ShotImage(shot: shot, pixels: 2400).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
                     }
@@ -282,17 +304,17 @@ struct WorkViewer: View {
                     .contextMenu { ImageMenu(file: URL(fileURLWithPath: shot.path)) }
                     .help("See it larger")
                 }
-                if needsAnswer { requests.frame(maxWidth: shot == nil ? 520 : 340) }
+                if needsAnswer { requests.frame(maxWidth: shot == nil && !showsProof ? 520 : 340) }
             }
-            .frame(maxHeight: shot == nil && !needsAnswer ? 0 : .infinity)
+            .frame(maxHeight: shot == nil && !showsProof && !needsAnswer ? 0 : .infinity)
             if let latest = summary.latest {
                 ScrollView {
                     MessageText(text: latest)
                 }
-                .frame(maxHeight: shot == nil ? .infinity : 190)
-                .fixedSize(horizontal: false, vertical: shot != nil)
+                .frame(maxHeight: showsProof ? 120 : shot == nil ? .infinity : 190)
+                .fixedSize(horizontal: false, vertical: showsProof || shot != nil)
             }
-            if summary.shots.count > 1 { strip }
+            if summary.shots.count > 1, !showsProof { strip }
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
