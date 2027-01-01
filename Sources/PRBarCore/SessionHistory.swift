@@ -68,31 +68,40 @@ final class SessionHistory {
     /// Reads the lines appended since the last update. Only lines carrying a marker are JSON-decoded,
     /// and of the rest only the newest that has a cwd.
     static func update(_ summary: inout Summary) {
-        while let read = summary.reader.read() {
-            if read.restarted { summary = Summary(url: summary.reader.url); continue }
-            for line in read.lines where markers.contains(where: { line.range(of: $0) != nil }) {
-                guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
-                switch obj["type"] as? String {
-                case "pr-link":
-                    summary.prNumber = obj["prNumber"] as? Int
-                    summary.prRepo = obj["prRepository"] as? String
-                    if let repo = summary.prRepo, let number = summary.prNumber {
-                        summary.openedPRs.insert("\(repo)#\(number)".lowercased())
-                    }
-                case "ai-title": summary.title = obj["aiTitle"] as? String ?? summary.title
-                case "custom-title": summary.title = obj["customTitle"] as? String ?? summary.title
-                default: break
-                }
-            }
-            for line in read.lines.reversed() where line.range(of: cwdMarker) != nil {
-                guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                      let cwd = obj["cwd"] as? String else { continue }
-                summary.cwd = cwd
-                summary.entrypoint = obj["entrypoint"] as? String
-                break
-            }
-            if !read.more { break }
+        // Without a pool per piece, macOS keeps every piece of every transcript until the whole poll
+        // ends, which on the first poll is gigabytes.
+        while autoreleasepool(invoking: { readPiece(&summary) }) {}
+    }
+
+    /// Reads the next piece of the transcript; false when there is nothing more to read.
+    private static func readPiece(_ summary: inout Summary) -> Bool {
+        guard let read = summary.reader.read() else { return false }
+        if read.restarted {
+            summary = Summary(url: summary.reader.url)
+            return true
         }
+        for line in read.lines where markers.contains(where: { line.range(of: $0) != nil }) {
+            guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+            switch obj["type"] as? String {
+            case "pr-link":
+                summary.prNumber = obj["prNumber"] as? Int
+                summary.prRepo = obj["prRepository"] as? String
+                if let repo = summary.prRepo, let number = summary.prNumber {
+                    summary.openedPRs.insert("\(repo)#\(number)".lowercased())
+                }
+            case "ai-title": summary.title = obj["aiTitle"] as? String ?? summary.title
+            case "custom-title": summary.title = obj["customTitle"] as? String ?? summary.title
+            default: break
+            }
+        }
+        for line in read.lines.reversed() where line.range(of: cwdMarker) != nil {
+            guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  let cwd = obj["cwd"] as? String else { continue }
+            summary.cwd = cwd
+            summary.entrypoint = obj["entrypoint"] as? String
+            break
+        }
+        return read.more
     }
 
     static func agent(from summary: Summary, modified: Date) -> Agent? {

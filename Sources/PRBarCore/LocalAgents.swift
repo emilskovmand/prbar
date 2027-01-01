@@ -66,7 +66,8 @@ final class LocalAgents {
             seen.insert(s.sessionId)
             seenPids.insert(s.pid)
 
-            let t = updateTranscript(for: s.sessionId)
+            // A pool per session, so macOS frees what one transcript took before reading the next.
+            let t = autoreleasepool { updateTranscript(for: s.sessionId) }
             let cwd = t?.cwd ?? s.cwd
             let worktree = worktreeName(containing: cwd)
             // In a shared checkout the branch is whatever was last checked out there, which every
