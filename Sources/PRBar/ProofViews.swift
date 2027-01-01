@@ -7,8 +7,6 @@ struct ProofPanel: View {
 
     let slots: [ProofStore.Slot]
     var place = Place.card
-    /// Room at the top for a button on top of the panel.
-    var trailing: CGFloat = 0
     let open: () -> Void
     @State private var picked: String?
 
@@ -17,11 +15,10 @@ struct ProofPanel: View {
     var body: some View {
         if let slot {
             VStack(alignment: .leading, spacing: 0) {
-                if slots.count > 1 { SlotPicker(slots: slots, shown: slot.id) { picked = $0 }.padding([.horizontal, .top], 12).padding(.trailing, trailing) }
+                if slots.count > 1 { SlotPicker(slots: slots, shown: slot.id) { picked = $0 }.padding([.horizontal, .top], 12) }
                 if let proof = slot.proof {
                     Text(proof.change).font(.system(size: place == .card ? 14.5 : 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 12).padding(.top, 11).padding(.bottom, 9)
-                        .padding(.trailing, slots.count > 1 ? 0 : trailing)
                     if !proof.main.isEmpty {
                         PairView(pair: proof.main, imageHeight: place == .card ? 260 : 170)
                         Divider()
@@ -34,7 +31,7 @@ struct ProofPanel: View {
                         Changed(slot: slot).padding(.horizontal, 12).padding(.vertical, 9)
                     }
                 } else {
-                    NoProof(slot: slot, isSmall: place == .chat).padding(.trailing, slots.count > 1 ? 0 : trailing).padding(.leading, slots.count > 1 ? 0 : trailing)
+                    NoProof(slot: slot, isSmall: place == .chat)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

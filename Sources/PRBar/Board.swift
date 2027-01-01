@@ -17,6 +17,8 @@ struct Arrangement: Equatable {
     var needsYou: [String] = []
     var working: [String] = []
     var idle: [String] = []
+    /// The agents with a picture to show. They come before those with only words, so the rows are even.
+    var pictured: Set<String> = []
 
     init() {}
 
@@ -28,15 +30,17 @@ struct Arrangement: Equatable {
 
     /// The places for `groups`. With `held`, agents stay where they are and new ones go to the end. `kept`
     /// have been settled, and keep their place until that can't be undone any more.
-    init(_ groups: AgentsView.Groups, held: Arrangement?, kept: Set<String>, last: Arrangement) {
+    init(_ groups: AgentsView.Groups, held: Arrangement?, kept: Set<String>, last: Arrangement, pictured: Set<String> = []) {
         let now = Arrangement(groups), known = Set(now.needsYou + now.working + now.idle)
         self = now
+        self.pictured = pictured
         if let held {
             let placed = Set(held.needsYou + held.working + held.idle)
             func merge(_ list: KeyPath<Arrangement, [String]>) -> [String] {
                 held[keyPath: list].filter { known.contains($0) || kept.contains($0) } + now[keyPath: list].filter { !placed.contains($0) }
             }
             (needsYou, working, idle) = (merge(\.needsYou), merge(\.working), merge(\.idle))
+            self.pictured = held.pictured.union(pictured.subtracting(placed))
         }
         for id in kept where !(needsYou + working + idle).contains(id) {
             for list in [\Arrangement.needsYou, \.working, \.idle] as [WritableKeyPath<Arrangement, [String]>] {

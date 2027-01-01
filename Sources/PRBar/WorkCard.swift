@@ -20,57 +20,66 @@ struct WorkCard: View {
     private var agent: Agent { linked.agent }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Group {
-                if slots.isEmpty {
-                    Button(action: view) { framed(preview).contentShape(Rectangle()) }
-                        .buttonStyle(.plain)
-                        .help("View the work")
-                        .accessibilityLabel("View the work of \(agent.name)")
-                } else {
-                    framed(ProofPanel(slots: slots, trailing: settle == nil ? 0 : 78, open: view))
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: view) {
+                VStack(alignment: .leading, spacing: 0) {
+                    heading.padding(.horizontal, 12).padding(.top, 10).padding(.bottom, slots.isEmpty ? 9 : 0)
+                    if slots.isEmpty { preview }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .disabled(isLeaving)
-            .opacity(isLeaving ? 0.35 : 1)
-            .overlay(alignment: .topTrailing) {
-                // Always there when it isn't working; otherwise when you point at the card.
-                if let settle, settling == nil, hovered || isIdle { SettleButton(title: agent.name, action: settle).padding(8) }
-            }
-            .overlay { if let settling { SettleStatus(entry: settling, undo: undo).padding(14) } }
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Circle().fill(Indicator(agent).color).frame(width: 9, height: 9).accessibilityHidden(true)
-                    Text(agent.name).font(.system(size: 15, weight: .medium)).lineLimit(1)
-                    Spacer(minLength: 4)
-                    if let waiting = summary.waiting {
-                        Text(waiting)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Indicator.needsYou.color))
-                            .fixedSize()
-                    }
-                }
-                AgentFacts(linked: linked, startedByCEO: startedByCEO, ceoInCharge: ceoInCharge)
-                AgentRequest(agent: agent, summary: summary).padding(.top, 2)
-            }
-            .padding(.horizontal, 2)
+            .buttonStyle(.plain)
+            .accessibilityLabel("View the work of \(agent.name)")
+            // There are buttons in it, so it takes clicks itself.
+            if !slots.isEmpty { ProofPanel(slots: slots, open: view) }
         }
+        // Always there when it isn't working; otherwise when you point at the card.
+        .overlay(alignment: .topTrailing) {
+            if showsSettle, let settle { SettleButton(title: agent.name, action: settle).padding(.top, 9).padding(.trailing, 12) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .opacity(isLeaving ? 0.35 : 1)
+        .background(Color.primary.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(border, lineWidth: hovered ? 1.5 : 1))
         .contentShape(Rectangle())
+        .disabled(isLeaving)
+        .overlay { if let settling { SettleStatus(entry: settling, undo: undo).padding(14) } }
         .onHover { hovered = $0 }
         .help(agent.name)
     }
 
-    private func framed(_ content: some View) -> some View {
-        content
-            .frame(maxWidth: .infinity)
-            .background(Color.primary.opacity(0.05))
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(border, lineWidth: hovered ? 1.5 : 1))
+    /// Which agent it is, with what you have to do about it.
+    private var heading: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 7) {
+                Circle().fill(Indicator(agent).color).frame(width: 8, height: 8).accessibilityHidden(true)
+                Text(agent.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                if let project = agent.projectTitle {
+                    Text(project).font(.system(size: 12.5)).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: 130, alignment: .leading)
+                        .fixedSize(horizontal: true, vertical: false).help(project)
+                }
+                Spacer(minLength: 4)
+                if let waiting = summary.waiting {
+                    Text(waiting)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Indicator.needsYou.color))
+                        .fixedSize()
+                }
+            }
+            // As tall as the Settle button, so pointing at the card doesn't move anything.
+            .frame(height: 22)
+            .padding(.trailing, showsSettle ? 82 : 0)
+            AgentFacts(linked: linked, startedByCEO: startedByCEO, ceoInCharge: ceoInCharge, isOnCard: true).padding(.leading, 15)
+            AgentRequest(agent: agent, summary: summary).padding(.leading, 15).padding(.top, 2)
+        }
     }
+
+    private var showsSettle: Bool { settle != nil && settling == nil && (hovered || isIdle) }
 
     private var isIdle: Bool { agent.state == .idle && agent.runningSubagents == 0 }
 
@@ -87,31 +96,60 @@ struct WorkCard: View {
         return agent.state == .needsYou ? Indicator.needsYou.color.opacity(0.7) : Color.primary.opacity(0.1)
     }
 
+    /// As high as a picture of a screen or a browser is at the width of a card.
+    private static let shotHeight: CGFloat = 300
+
     @ViewBuilder private var preview: some View {
         if let shot = summary.shots.first {
             ShotImage(shot: shot, pixels: 1600)
-                .padding(8)
+                .padding([.horizontal, .bottom], 8)
                 .frame(maxWidth: .infinity)
-                .frame(height: 380)
+                .frame(height: Self.shotHeight)
                 .overlay(alignment: .bottomTrailing) {
                     Text("\(relativeTime(shot.at)) ago")
-                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(.regularMaterial, in: Capsule())
-                        .padding(7)
+                        .padding(14)
                 }
-        } else {
-            // The card is a button, so the text doesn't take the click.
-            MessageText(text: summary.latest ?? "*No screenshot or message yet*")
+        } else if agent.state == .idle, agent.runningSubagents == 0, let latest = summary.latest {
+            // Its last words are what it has to tell you.
+            MessageText(text: latest)
                 .allowsHitTesting(false)
-                // Room for the Settle button beside it.
-                .padding(.trailing, settle == nil ? 0 : 78)
-                .padding(16)
-                .frame(maxWidth: .infinity, minHeight: 130, alignment: .topLeading)
-                .frame(maxHeight: 380, alignment: .top)
+                .padding(.horizontal, 12).padding(.leading, 15).padding(.bottom, 12)
+                .frame(maxHeight: 210, alignment: .top)
                 .fixedSize(horizontal: false, vertical: true)
                 .clipped()
+                .mask(alignment: .bottom) { FadingEnd(height: 210) }
+        } else {
+            // While it works, its words only say what it's doing right now.
+            Text(markdown(Self.opening(of: summary.latest) ?? "No screenshot or message yet"))
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .lineLimit(2, reservesSpace: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12).padding(.leading, 15).padding(.bottom, 11)
+        }
+    }
+
+    /// The first paragraph with words in it, without the marks of a heading or a list.
+    static func opening(of message: String?) -> String? {
+        message?.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "#>- ").union(.whitespaces)) }
+            .first { $0.contains(where: \.isLetter) && !$0.hasPrefix("```") }
+    }
+}
+
+/// Lets text that goes on below fade out, and leaves text that fits alone.
+private struct FadingEnd: View {
+    let height: CGFloat
+
+    var body: some View {
+        GeometryReader { space in
+            LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.78),
+                                   .init(color: space.size.height < height - 1 ? .black : .clear, location: 1)],
+                           startPoint: .top, endPoint: .bottom)
         }
     }
 }
@@ -123,28 +161,35 @@ private struct AgentFacts: View {
     var ceoInCharge = false
     /// Off where everything it waits for is listed below.
     var showsWait = true
+    /// A card has the project next to the name, and its list and dot already say that it works or needs you.
+    var isOnCard = false
 
     var body: some View {
-        HStack(spacing: 7) {
-            HStack(spacing: 0) {
-                if let project = linked.agent.projectTitle {
-                    // Shortened first when there's little room.
-                    Text(project).fontWeight(.medium).truncationMode(.tail).frame(minWidth: 24, alignment: .leading).help(project)
-                    Text(" · ").fixedSize()
+        let project = isOnCard ? nil : linked.agent.projectTitle, tags = linked.pr.map(problemTags) ?? []
+        // On a card there's often nothing to add, and then it takes no room.
+        if project != nil || facts != nil || !tags.isEmpty || !isOnCard {
+            HStack(spacing: 7) {
+                HStack(spacing: 0) {
+                    if let project {
+                        // Shortened first when there's little room.
+                        Text(project).fontWeight(.medium).truncationMode(.tail).frame(minWidth: 24, alignment: .leading).help(project)
+                        if facts != nil { Text(" · ").fixedSize() }
+                    }
+                    if let facts { facts.layoutPriority(1) } else if project == nil, !isOnCard { Text("T3 Code") }
                 }
-                facts.layoutPriority(1)
+                .foregroundStyle(.secondary)
+                ForEach(tags, id: \.self) { TagLabel(tag: $0).layoutPriority(1) }
             }
-            .foregroundStyle(.secondary)
-            ForEach(linked.pr.map(problemTags) ?? [], id: \.self) { TagLabel(tag: $0).layoutPriority(1) }
+            .font(.system(size: 12.5))
+            .lineLimit(1)
         }
-        .font(.system(size: 12.5))
-        .lineLimit(1)
     }
 
-    private var facts: Text {
+    private var facts: Text? {
         let agent = linked.agent
         let state: Text? = switch agent.state {
         case _ where agent.isWaiting && !showsWait: nil
+        case .needsYou where isOnCard, .working where isOnCard && agent.waitingLabel == nil: nil
         case .needsYou: Text("Needs you").foregroundStyle(Indicator.needsYou.color)
         case _ where agent.waitingLabel != nil: Text(agent.waitingLabel ?? "").fontWeight(.medium).foregroundStyle(Indicator.watching.color)
         case .working: Text("Working")
@@ -155,7 +200,7 @@ private struct AgentFacts: View {
         let parts = [linked.pr.map { Text(verbatim: "#\($0.number)") }, state,
                      subagents > 0 ? Text("\(subagents) subagent\(subagents == 1 ? "" : "s")") : nil,
                      ceoInCharge ? Text("CEO in charge").fontWeight(.medium).foregroundStyle(CEO.color) : startedByCEO ? Text("Started by the CEO") : nil].compactMap { $0 }
-        return parts.dropFirst().reduce(parts.first ?? Text("T3 Code")) { Text("\($0) · \($1)") }
+        return parts.first.map { parts.dropFirst().reduce($0) { Text("\($0) · \($1)") } }
     }
 
     private var ending: String? {

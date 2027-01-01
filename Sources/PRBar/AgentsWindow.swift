@@ -311,6 +311,7 @@ struct AgentsView: View {
             arrange()
         }
         .onChange(of: settler.entries.keys.sorted()) { arrange() }
+        .onChange(of: pictured) { arrange() }
         // Once your mouse has been still for a moment, or left the cards, they go where they belong.
         .task(id: pointedAt) {
             settler.isHeld = pointedAt != nil
@@ -358,8 +359,13 @@ struct AgentsView: View {
         }
     }
 
+    /// The agents whose card has a picture, or the before and after of their work.
+    private var pictured: Set<String> {
+        Set(store.agents.map(\.agent).filter { !work.summary(of: $0).shots.isEmpty || $0.state != .working && !slots(of: $0).isEmpty }.map(\.id))
+    }
+
     private func arrange() {
-        let next = Arrangement(Groups(store.agents), held: pointedAt == nil ? nil : places, kept: settler.kept, last: places)
+        let next = Arrangement(Groups(store.agents), held: pointedAt == nil ? nil : places, kept: settler.kept, last: places, pictured: pictured)
         if next != places { places = next }
     }
 
@@ -383,7 +389,9 @@ struct AgentsView: View {
             VStack(alignment: .leading, spacing: 18) {
                 if groups.isEmpty, settler.entries.isEmpty { EmptyLine(text: "No agents on this Mac right now") }
                 cards("Needs you", agents(places.needsYou), count: groups.needsYou.count, .needsYou)
-                cards(side.title, agents(shown), count: side == .working ? groups.working.count : groups.idle.count, side == .working ? .working : .idle)
+                // On its own, the switch above says what it is.
+                cards(places.needsYou.isEmpty ? nil : side.title, agents(shown), count: side == .working ? groups.working.count : groups.idle.count,
+                      side == .working ? .working : .idle)
                 if shown.isEmpty, !groups.isEmpty { EmptyLine(text: side.empty) }
             }
             .padding(16)
@@ -398,7 +406,10 @@ struct AgentsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
-                SideSwitch(side: $side, working: groups.working.count, idle: groups.idle.count).frame(height: 38)
+                SideSwitch(side: $side, working: groups.working.count, idle: groups.idle.count)
+                    .frame(maxWidth: .infinity)
+                    .overlay(alignment: .trailing) { SDKCount(running: groups.sdkRunning).padding(.trailing, 16) }
+                    .frame(height: 38)
                 Divider()
             }
             .frame(maxWidth: .infinity)
@@ -412,30 +423,16 @@ struct AgentsView: View {
             }
             .padding(18)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if groups.sdkRunning > 0 {
-                VStack(spacing: 0) {
-                    Divider()
-                    Text("\(groups.sdkRunning) SDK agent\(groups.sdkRunning == 1 ? "" : "s") running")
-                        .font(.system(size: 12).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 8)
-                        .help("Claude Code sessions a script started through the SDK")
-                }
-                .background(Color(nsColor: .windowBackgroundColor))
-            }
-        }
     }
 
-    @ViewBuilder private func cards(_ title: String, _ agents: [Store.LinkedAgent], count: Int, _ indicator: Indicator) -> some View {
+    @ViewBuilder private func cards(_ title: String?, _ agents: [Store.LinkedAgent], count: Int, _ indicator: Indicator) -> some View {
         if !agents.isEmpty {
             let visible = agents.filter { !work.summary(of: $0.agent).isEmpty || settler.entries[$0.id] != nil }
+            let inOrder = visible.filter { places.pictured.contains($0.id) } + visible.filter { !places.pictured.contains($0.id) }
             VStack(alignment: .leading, spacing: 8) {
-                BoardHeader(title: title, count: count, indicator: indicator)
-                CardGrid(rowSpacing: 24) {
-                    ForEach(visible) { linked in
+                if let title { BoardHeader(title: title, count: count, indicator: indicator) }
+                CardGrid(spacing: 14, rowSpacing: 14) {
+                    ForEach(inOrder) { linked in
                         let entry = settler.entries[linked.id]
                         WorkCard(linked: linked, summary: entry?.summary ?? work.summary(of: linked.agent),
                                  // While it works, you see how it's going instead.
@@ -452,6 +449,21 @@ struct AgentsView: View {
                     ForEach(agents.filter { work.summary(of: $0.agent).isEmpty && settler.entries[$0.id] == nil }) { AgentRow(linked: $0, focused: false, showsProject: true) }
                 }
             }
+        }
+    }
+}
+
+/// How many sessions a script started, which aren't shown themselves.
+private struct SDKCount: View {
+    let running: Int
+
+    var body: some View {
+        if running > 0 {
+            Text("\(running) SDK")
+                .font(.system(size: 11.5).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .help("\(running) Claude Code session\(running == 1 ? "" : "s") that a script started through the SDK")
+                .accessibilityLabel("\(running) SDK agent\(running == 1 ? "" : "s") running")
         }
     }
 }
@@ -487,6 +499,11 @@ private struct CEOChat: View {
     @State private var isAtEnd = true
     /// The newest message when you were last at the end of the chat.
     @State private var newestSeen: String?
+    /// Messages that have been dealt with but show in full: you opened them, or dealt with them just now.
+    @State private var unfolded: Set<String> = []
+    /// Runs of them that list all their messages, by the first one's id.
+    @State private var listed: Set<String> = []
+    @ObservedObject private var window = AgentsWindowVisibility.shared
 
     private var isNew: Bool { ceo.chat.entries.isEmpty && ceo.queued.isEmpty }
 
@@ -583,7 +600,10 @@ private struct CEOChat: View {
                 .onChange(of: ceo.showing) { _, id in
                     guard let id else { return }
                     ceo.showing = nil
-                    withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .center) }
+                    if let run = ChatRow.run(with: id, in: ceo.chat.entries) { listed.insert(run) }
+                    unfolded.insert(id)
+                    // Once it has unfolded.
+                    DispatchQueue.main.async { withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .center) } }
                     marked = id
                     Task {
                         try? await Task.sleep(for: .seconds(2))
@@ -603,15 +623,27 @@ private struct CEOChat: View {
     private func messages(_ proxy: ScrollViewProxy) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(ceo.chat.entries) { entry in
-                    row(entry)
-                        .background(RoundedRectangle(cornerRadius: 11).fill(Color.accentColor.opacity(marked == entry.id ? 0.22 : 0)).padding(-5))
+                ForEach(ChatRow.rows(of: ceo.chat.entries)) { item in
+                    switch item {
+                    case .entry(let entry):
+                        markedRow(entry)
+                    case .handled(let run):
+                        FoldedRun(entries: run, unfolded: unfolded, listsAll: listed.contains(run[0].id),
+                                  listAll: { listed.insert(run[0].id) }, open: { unfolded.insert($0) }, message: markedRow)
+                    }
                 }
                 ForEach(Array(ceo.queued.enumerated()), id: \.offset) { YourMessage(message: $0.element).opacity(0.6) }
                 if ceo.thinking { ThinkingRow() }
             }
             .padding(14)
             .id(Self.whole)
+        }
+        // One you deal with here stays as it is until you leave, so it doesn't fold under your mouse.
+        .onChange(of: Set(ceo.chat.entries.filter { $0.news?.isHandled == true }.map(\.id))) { before, now in
+            if window.looking { unfolded.formUnion(now.subtracting(before)) }
+        }
+        .onChange(of: window.looking) { _, looking in
+            if !looking { (unfolded, listed) = ([], []) }
         }
         // Stays at the end while that grows, but not when you have scrolled up.
         .defaultScrollAnchor(.bottom)
@@ -638,6 +670,10 @@ private struct CEOChat: View {
         }
     }
 
+    private func markedRow(_ entry: CEO.Entry) -> some View {
+        row(entry).background(RoundedRectangle(cornerRadius: 11).fill(Color.accentColor.opacity(marked == entry.id ? 0.22 : 0)).padding(-5))
+    }
+
     @ViewBuilder private func row(_ entry: CEO.Entry) -> some View {
         if let handover = entry.handover {
             HandoverLine(entry: entry.id, handover: handover, ledger: ceo.ledger, handOver: { ceo.handOver(entry.id) }, takeBack: { ceo.takeBack(handover.thread) })
@@ -645,7 +681,7 @@ private struct CEOChat: View {
             OwnAnswerCard(answer: answered, at: entry.at)
         } else if entry.unprompted == true, case .reply(let text) = entry.content {
             CEOMessage(news: entry.news ?? CEONews(parts: [.init(text: text, about: [])]), at: entry.at, isNew: ceo.isUnread(entry),
-                       answers: ceo.answers, open: { ceo.open($0) }, quote: quote)
+                       answers: ceo.answers, open: { ceo.open($0) }, quote: quote, fold: { unfolded.remove(entry.id) })
         } else {
             EntryView(entry: entry, quote: quote)
         }
@@ -920,6 +956,8 @@ struct CEOMessage: View {
     /// Opens an agent's chat, by the agent's id.
     let open: (String) -> Void
     let quote: (String) -> Void
+    /// Back to one line, once it has been dealt with.
+    var fold: () -> Void = {}
 
     /// How many answers and other things it still needs from you.
     private var left: Int {
@@ -945,6 +983,10 @@ struct CEOMessage: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
                         .background(Capsule().fill(CEO.color))
+                }
+                if handled {
+                    Button(action: fold) { Image(systemName: "chevron.up").font(.system(size: 10, weight: .semibold)).frame(width: 18, height: 18).contentShape(Rectangle()) }
+                        .buttonStyle(.plain).foregroundStyle(.secondary).help("Show as one line").accessibilityLabel("Show as one line")
                 }
             }
             ForEach(Array(news.parts.enumerated()), id: \.offset) { i, part in
