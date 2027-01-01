@@ -284,6 +284,37 @@ final class ProofTests: XCTestCase {
         XCTAssertEqual(read(store()).proofs.first?.freshness, .current, "a new one counts from the code as it is now")
     }
 
+    func testWorkThatWentStraightIntoMainIsNotOutOfDate() throws {
+        let repo = dir.url.appendingPathComponent("repo")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        try git("init", "-q", "-b", "main", in: repo)
+        try write("one\ntwo\n", "a.swift", in: repo)
+        try write("one\n", "b.swift", in: repo)
+        try git("add", ".", in: repo)
+        try git("commit", "-qm", "Start", in: repo)
+        try git("checkout", "-qb", "work", in: repo)
+        try write("one\nbetter\n", "a.swift", in: repo)
+        try write("better\n", "b.swift", in: repo)
+        try thread("a")
+        try proof("a", Self.number + #","folder":"\#(repo.path)","base":"main"}"#)
+        func freshness() -> Proof.Freshness? { read(store()).proofs.first?.freshness }
+        XCTAssertEqual(freshness(), .current)
+
+        try git("commit", "-qam", "Work", in: repo)
+        try git("branch", "-f", "main", "work", in: repo)
+        XCTAssertEqual(freshness(), .current, "it's the same work, in main")
+
+        try write("one\nagain\n", "a.swift", in: repo)
+        XCTAssertEqual(freshness(), .changed, "then the agent goes on")
+        try git("commit", "-qam", "More", in: repo)
+        try git("branch", "-f", "main", "work", in: repo)
+        XCTAssertEqual(freshness(), .changed, "also when that goes into main too")
+
+        try git("revert", "--no-edit", "HEAD", "HEAD~1", in: repo)
+        try git("branch", "-f", "main", "work", in: repo)
+        XCTAssertEqual(freshness(), .changed, "or when all of it is taken back")
+    }
+
     func testAnswersANewHandoverRightAway() throws {
         let repo = dir.url.appendingPathComponent("repo")
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)

@@ -351,19 +351,19 @@ final class ProofStore: ObservableObject {
     /// Looks whether the work changed since: in its pull request, or in the agent's folder while there is none.
     private func compare(_ notes: inout Notes, _ proof: Proof, _ head: String?, _ now: Date) {
         guard let code = notes.code else { return notes.freshness = .unknown }
-        let latest: CodeState?
+        let isChanged: Bool?
         if notes.pr ?? proof.pr != nil {
             // The same commit gives the same answer.
             guard let head, head != notes.compared, let repository = notes.repository else { return }
-            latest = ProofCode.state(of: head, base: notes.base, repository: repository)
-            if latest != nil { notes.compared = head }
+            isChanged = ProofCode.state(of: head, base: notes.base, repository: repository).map(code.differs)
+            if isChanged != nil { notes.compared = head }
         } else {
             // Once a minute, and right away for one that was just handed over.
             guard notes.freshness == nil || now.timeIntervalSince(comparedAt[proof.id] ?? .distantPast) > 60, let folder = notes.folder else { return }
             comparedAt[proof.id] = now
-            latest = ProofCode.state(of: folder, base: notes.base)
+            isChanged = ProofCode.state(of: folder, base: notes.base).map { ProofCode.differs($0, from: code, in: folder) }
         }
-        notes.freshness = latest.map { code.differs(from: $0) ? .changed : .current } ?? .unknown
+        notes.freshness = isChanged.map { $0 ? .changed : .current } ?? .unknown
     }
 
     private func save(_ notes: Notes, in place: URL) {

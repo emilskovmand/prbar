@@ -226,6 +226,14 @@ struct CodeState: Codable, Equatable {
     var files: [String: String]
     /// Not in git yet, so it may never have been part of the work.
     var untracked: Set<String> = []
+    /// The commit these are the changes since.
+    var start: String? = nil
+
+    /// What isn't among the changes `now` any more, though the rest is as it was. That's how it looks when work
+    /// went into the base branch, and also when it was taken back. Nil when something else changed.
+    func missing(from now: CodeState) -> Set<String>? {
+        now.files.allSatisfy { files[$0.key] == $0.value } ? Set(files.keys.filter { now.files[$0] == nil && !untracked.contains($0) }) : nil
+    }
 
     /// Whether `now` changes something else than this did.
     func differs(from now: CodeState) -> Bool {
