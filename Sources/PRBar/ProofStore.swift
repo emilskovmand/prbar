@@ -45,6 +45,47 @@ final class ProofStore: ObservableObject {
         var label: String { pr.map { "#\($0.number)" } ?? "Not in a pull request" }
     }
 
+    /// Whether an agent still does something by itself, and when it last did.
+    struct Activity: Equatable {
+        var isBusy: Bool
+        var last: Date?
+
+        init(isBusy: Bool, last: Date?) {
+            self.isBusy = isBusy
+            self.last = last
+        }
+
+        /// One that only waits for a pull request isn't busy, since that can take days.
+        init(_ agent: Agent) {
+            isBusy = agent.state == .working || agent.runningSubagents > 0 || agent.isWaiting && agent.waits.contains { $0.pr == nil }
+            // While it works this changes all the time, and only matters by the hour.
+            last = isBusy ? agent.lastActivity.map { Date(timeIntervalSinceReferenceDate: ($0.timeIntervalSinceReferenceDate / 300).rounded(.down) * 300) } : agent.lastActivity
+        }
+    }
+
+    /// Where it stands with a newer version of a proof that's out of date.
+    enum Renewal: Equatable {
+        case possible
+        /// The agent is still at it, so there's nothing to do yet.
+        case busy
+        /// It should be at it, but nothing has happened for too long.
+        case stuck
+        case asking
+        case asked(Date, byCEO: Bool)
+        /// It was asked, and stopped without a new one.
+        case unanswered(Date)
+        case failed(String)
+
+        var canAsk: Bool {
+            switch self {
+            case .possible, .stuck, .unanswered, .failed: true
+            case .busy, .asking, .asked: false
+            }
+        }
+    }
+
+    /// After this long without a sign of the agent, you can ask for a newer version anyway.
+    static let patience: TimeInterval = 3600
     /// How long a proof stays after its pull request was merged or closed, or its thread when it never had one.
     static let keptAfterwards: TimeInterval = 3 * 86400
     static let defaultFolder = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".prbar/proof")
@@ -55,6 +96,9 @@ final class ProofStore: ObservableObject {
     @Published private(set) var pullRequests: [String: [T3Work.ThreadPR]] = [:]
     /// By pull request, or by thread when there's none.
     @Published private(set) var requests: [String: Request] = [:]
+
+    /// By thread.
+    @Published private(set) var activities: [String: Activity] = [:]
 
     let folder: URL?
     private let work: T3Work
@@ -108,6 +152,8 @@ final class ProofStore: ObservableObject {
         let threads = agents.filter { $0.kind == .t3 && $0.id.hasPrefix("t3:") }
         open = Set(threads.map { String($0.id.dropFirst(3)) })
         idle = Dictionary(threads.filter { $0.state != .working }.map { (String($0.id.dropFirst(3)), $0.lastActivity ?? .distantPast) }, uniquingKeysWith: max)
+        let activities = Dictionary(threads.map { (String($0.id.dropFirst(3)), Activity($0)) }, uniquingKeysWith: { a, _ in a })
+        if activities != self.activities { self.activities = activities }
         onGitHub = Dictionary(github.map { ($0.key.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
     }
 
@@ -164,6 +210,26 @@ final class ProofStore: ObservableObject {
             if problem != nil, byCEO { self.requests[key]?.ceoAsked = nil }
             self.saveRequests()
             done(problem)
+        }
+    }
+
+    func renewal(of slot: Slot, now: Date = Date()) -> Renewal {
+        Self.renewal(activities[slot.thread], requests[slot.requestKey], madeAt: slot.proof?.savedAt ?? .distantPast, now: now)
+    }
+
+    static func renewal(_ activity: Activity?, _ request: Request?, madeAt: Date, now: Date) -> Renewal {
+        let isBusy = activity?.isBusy == true, last = activity?.last ?? .distantPast
+        // A newer proof answers the request.
+        guard let request, request.at > madeAt else {
+            guard isBusy else { return .possible }
+            return now.timeIntervalSince(last) > patience ? .stuck : .busy
+        }
+        switch request.state {
+        case .sending: return .asking
+        case .failed: return .failed(request.problem ?? "")
+        case .sent:
+            let hasStopped = !isBusy && last > request.at
+            return hasStopped || now.timeIntervalSince(max(last, request.at)) > patience ? .unanswered(request.at) : .asked(request.at, byCEO: request.byCEO)
         }
     }
 

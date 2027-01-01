@@ -20,16 +20,12 @@ struct ProofPanel: View {
                     Text(proof.change).font(.system(size: place == .card ? 14.5 : 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 12).padding(.top, 11).padding(.bottom, 9)
                     if !proof.main.isEmpty {
-                        PairView(pair: proof.main, imageHeight: place == .card ? 260 : 170)
-                        Divider()
-                    } else {
-                        Divider()
+                        PairView(pair: proof.main, imageHeight: place == .card ? 260 : 170, outdated: proof.freshness == .changed ? slot : nil)
+                    } else if proof.freshness == .changed {
+                        OutOfDate(slot: slot).padding(.horizontal, 12).padding(.bottom, 9)
                     }
+                    Divider()
                     Trust(slot: slot, proof: proof, isShort: place == .chat).padding(.horizontal, 12).padding(.vertical, 9)
-                    if proof.freshness == .changed {
-                        Divider()
-                        Changed(slot: slot).padding(.horizontal, 12).padding(.vertical, 9)
-                    }
                 } else {
                     NoProof(slot: slot, isSmall: place == .chat)
                 }
@@ -75,6 +71,8 @@ struct PairView: View {
     let imageHeight: CGFloat
     /// What a click on a picture does; nil leaves the click to what's around it.
     var show: ((T3Work.Shot) -> Void)? = nil
+    /// Set when the after is older than the code.
+    var outdated: ProofStore.Slot? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -84,6 +82,7 @@ struct PairView: View {
             }
             Divider()
             if let picture = pair.picture {
+                if let outdated { OutOfDate(slot: outdated).padding(.horizontal, 12).padding(.top, 9) }
                 shot(picture).padding(10)
             } else {
                 Columns {
@@ -97,7 +96,13 @@ struct PairView: View {
 
     private func side(_ label: String, _ side: Proof.Side, isAfter: Bool) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(label).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(isAfter ? Color.green : .secondary)
+            let title = Text(label).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(isAfter ? Color.green : .secondary)
+            if isAfter, let outdated {
+                OutOfDate(slot: outdated, title: title)
+            } else {
+                // As tall as the one with a button next to it.
+                title.frame(minHeight: outdated == nil ? nil : OutOfDate.height)
+            }
             if let image = side.image { shot(image) }
             if let number = side.number {
                 Text(number).font(.system(size: 32, weight: .semibold).monospacedDigit()).foregroundStyle(isAfter ? .primary : .secondary)
@@ -108,7 +113,7 @@ struct PairView: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: isAfter && outdated != nil ? .contain : .combine)
     }
 
     @ViewBuilder private func shot(_ shot: T3Work.Shot) -> some View {
@@ -151,74 +156,158 @@ private struct Trust: View {
     @EnvironmentObject private var store: ProofStore
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            if let says { Text("\(Text(proof.isFound ? "From its message:" : "Agent says:").fontWeight(.semibold).foregroundStyle(.primary)) \(says)") }
-            Text("\(Text("PRBar checked:").fontWeight(.semibold).foregroundStyle(.primary)) \(ProofText.checks(slot, store))")
+        VStack(alignment: .leading, spacing: 9) {
+            AgentSays(proof: proof, isShort: isShort)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("PRBar checked").fontWeight(.semibold).foregroundStyle(.primary)
+                ProofText.checks(slot, store)
+                if proof.freshness == .changed { Text(ProofText.code(proof)) }
+            }
         }
         .font(.system(size: 12))
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
     }
+}
 
-    private var says: Text? {
-        var parts: [Text] = []
-        if !isShort, let nothing = proof.nothingToCompare { parts.append(Text("nothing to compare. \(nothing)")) }
-        if !isShort, let how = proof.how { parts.append(Text(ProofText.sentence(how))) }
-        if let tally = proof.tally, let result = ProofText.result(tally) { parts.append(Text(result)) }
-        parts += ProofText.weak(proof).map { Text($0).foregroundStyle(Color.orange) }
-        if parts.isEmpty { return proof.isFound ? Text("PRBar took this out of what the agent wrote.") : nil }
-        return parts.dropFirst().reduce(parts[0]) { Text("\($0) \($1)") }
+/// What an agent says about its own proof, each thing once and on its own line.
+private struct AgentSays: View {
+    let proof: Proof
+    var isShort = false
+    var spacing: CGFloat = 3
+
+    var body: some View {
+        let nothing = isShort ? nil : proof.nothingToCompare, how = isShort ? nil : proof.how
+        let result = proof.tally.flatMap(ProofText.result), weak = ProofText.weak(proof)
+        if proof.isFound || nothing != nil || how != nil || result != nil || !weak.isEmpty {
+            VStack(alignment: .leading, spacing: spacing) {
+                Text(proof.isFound ? "From its message" : "Agent says").fontWeight(.semibold).foregroundStyle(.primary)
+                if proof.isFound { Text("PRBar took this out of what the agent wrote") }
+                if let nothing { Text("Nothing to compare. \(nothing)") }
+                if let result { result }
+                if let how { Text(ProofText.line(how)) }
+                ForEach(weak, id: \.self) { Text($0).foregroundStyle(.orange) }
+            }
+        }
     }
 }
 
 enum ProofText {
-    static func sentence(_ text: String) -> String { text.hasSuffix(".") || text.hasSuffix("!") || text.hasSuffix("?") ? text : text + "." }
+    /// On a line of its own, it needs no full stop.
+    static func line(_ text: String) -> String {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isOneSentence = text.hasSuffix(".") && !text.hasSuffix("..") && !text.dropLast().contains(". ")
+        return text.prefix(1).uppercased() + (isOneSentence ? text.dropFirst().dropLast() : text.dropFirst())
+    }
 
-    static func capital(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
-
-    /// "7 answers got better, 2 stayed the same, 1 got worse."
-    static func result(_ tally: Proof.Tally) -> String? {
+    /// "10 questions: 7 better, 2 the same, 1 worse"
+    static func result(_ tally: Proof.Tally) -> Text? {
         guard tally.better != nil || tally.worse != nil else { return nil }
-        return "Of \(tally.asked) questions, \(tally.better ?? 0) got better, \(tally.same ?? max(0, tally.asked - (tally.better ?? 0) - (tally.worse ?? 0))) stayed the same and \(tally.worse ?? 0) got worse."
+        let better = tally.better ?? 0, worse = tally.worse ?? 0, same = tally.same ?? max(0, tally.asked - better - worse)
+        let start = Text(verbatim: "\(tally.asked) question\(tally.asked == 1 ? "" : "s"): \(better) better, \(same) the same, ")
+        return Text("\(start)\(Text(verbatim: "\(worse) worse").foregroundStyle(worse > 0 ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary)))")
     }
 
-    /// Everything that makes a proof weaker than it looks.
+    /// Everything that makes a proof weaker than it looks, one thing a line.
     static func weak(_ proof: Proof) -> [String] {
-        [proof.tooFew, proof.caution.map(sentence), proof.notTested.isEmpty ? nil : "Not tested: \(proof.notTested.joined(separator: ", "))."].compactMap { $0 }
+        let cautions = (proof.caution ?? "").split(whereSeparator: { $0 == ";" || $0.isNewline }).map { line(String($0)) }
+            .filter { caution in !caution.isEmpty && !(proof.tally.map { repeats(caution, $0) } ?? false) }
+        return [proof.tooFew.map(line)].compactMap { $0 } + cautions + (proof.notTested.isEmpty ? [] : ["Not tested: \(proof.notTested.joined(separator: ", "))"])
     }
 
-    static func checks(_ slot: ProofStore.Slot, _ store: ProofStore, isSentence: Bool = false) -> Text {
-        func text(_ text: String) -> Text { Text(isSentence ? capital(text) : text) }
-        guard let pr = slot.pr else { return text("no pull request yet.") }
-        if pr.state == "merged" { return text("merged.") }
-        if pr.state == "closed" { return text("closed without merging.") }
+    /// Whether it only says how many got worse, which the result says already. Anything else in it, and it stays.
+    private static func repeats(_ caution: String, _ tally: Proof.Tally) -> Bool {
+        guard let worse = tally.worse, result(tally) != nil else { return false }
+        let words = caution.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        let plain: Set<String> = ["of", "the", "questions", "question", "answers", "answer", "got", "were", "was", "are", "is", "worse", "\(worse)", "\(tally.asked)"]
+        return words.contains("worse") && words.contains("\(worse)") && words.allSatisfy(plain.contains)
+    }
+
+    static func checks(_ slot: ProofStore.Slot, _ store: ProofStore) -> Text {
+        guard let pr = slot.pr else { return Text("No pull request yet") }
+        if pr.state == "merged" { return Text("Merged") }
+        if pr.state == "closed" { return Text("Closed without merging") }
         return switch store.checks(of: pr) {
-        case .passed: Text("GitHub checks passed.").foregroundStyle(.green)
-        case .failed: Text("GitHub checks failed.").foregroundStyle(.red)
-        case .running: Text("GitHub checks are still running.")
-        case .unknown: text("no result from GitHub's checks yet.")
+        case .passed: Text("GitHub checks passed").foregroundStyle(.green)
+        case .failed: Text("GitHub checks failed").foregroundStyle(.red)
+        case .running: Text("GitHub checks are still running")
+        case .unknown: Text("No result from GitHub's checks yet")
         }
     }
 
     static func code(_ proof: Proof) -> String {
-        if proof.isFound { return "It isn't known which version of the code this was made on." }
+        if proof.isFound { return "It isn't known which version of the code this was made on" }
         return switch proof.freshness {
-        case .current: "The work's code hasn't changed since this was handed over."
-        case .changed: "The work's code changed after this was handed over."
-        case .unknown: "PRBar couldn't compare it with the latest code."
+        case .current: "The code hasn't changed since this was made"
+        case .changed: "The code has changed since this was made"
+        case .unknown: "PRBar couldn't compare it with the latest code"
         }
     }
 }
 
-/// The work changed after the proof was made.
-private struct Changed: View {
+/// That the after is older than the code, and a way to a newer one when the agent isn't at it already.
+private struct OutOfDate: View {
     let slot: ProofStore.Slot
+    var title: Text? = nil
+    @EnvironmentObject private var store: ProofStore
+
+    /// Of a small button.
+    static let height: CGFloat = 19
 
     var body: some View {
-        HStack(spacing: 10) {
-            Text("Made before the latest changes. The result may differ now.").font(.system(size: 12)).foregroundStyle(.orange)
-                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-            AskButton(slot: slot, title: "Ask for a New One")
+        // What it says also changes with time alone.
+        TimelineView(.periodic(from: .now, by: 30)) { _ in
+            let renewal = store.renewal(of: slot)
+            VStack(alignment: .leading, spacing: 4) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        mark(renewal)
+                        Spacer(minLength: 4)
+                        if renewal.canAsk { button }
+                    }
+                    // Next to a question there's less room.
+                    VStack(alignment: .leading, spacing: 4) {
+                        mark(renewal)
+                        if renewal.canAsk { button }
+                    }
+                }
+                .frame(minHeight: Self.height)
+                if let note = note(renewal) {
+                    HStack(spacing: 5) {
+                        if renewal == .asking { ProgressView().controlSize(.mini) }
+                        Text(note).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .font(.system(size: 11.5))
+        }
+    }
+
+    private func mark(_ renewal: ProofStore.Renewal) -> some View {
+        HStack(spacing: 6) {
+            title
+            Text("Out of date").fontWeight(.semibold).foregroundStyle(.orange)
+        }
+        .fixedSize()
+    }
+
+    private var button: some View {
+        Button("Get Latest Version") { store.ask(slot) }
+            .controlSize(.small)
+            .fixedSize()
+            .help("Asks the agent to make this comparison again with its latest code. It doesn't approve or merge anything.")
+    }
+
+    private func note(_ renewal: ProofStore.Renewal) -> String? {
+        switch renewal {
+        case .possible: nil
+        case .busy: "Wait, the agent is still working."
+        case .stuck: "No sign of the agent for over an hour."
+        case .asking: "Asking the agent"
+        case .asked(let date, let byCEO): "\(byCEO ? "The CEO" : "You") asked for it \(relativeTime(date)) ago. It will appear here."
+        case .unanswered(let date): "The agent was asked \(relativeTime(date)) ago, but hasn't made one."
+        case .failed(let problem): "It didn't reach the agent. \(problem)"
         }
     }
 }
@@ -231,7 +320,7 @@ private struct NoProof: View {
         VStack(spacing: 4) {
             Text("No before/after yet").font(.system(size: 14, weight: .semibold))
             Text("The agent hasn't shown what \(slot.pr.map { "#\($0.number)" } ?? "its work") changes.").font(.system(size: 12.5)).foregroundStyle(.secondary)
-            AskButton(slot: slot, title: "Ask for It", isMain: true).padding(.top, 8)
+            AskButton(slot: slot).padding(.top, 8)
         }
         .multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true)
@@ -241,38 +330,30 @@ private struct NoProof: View {
     }
 }
 
-/// Asks the agent for a before and after, and says what became of that.
+/// Asks the agent for a first before and after, and says what became of that.
 private struct AskButton: View {
     let slot: ProofStore.Slot
-    let title: String
-    var isMain = false
     @EnvironmentObject private var store: ProofStore
 
     var body: some View {
         let request = store.requests[slot.requestKey]
-        // Asking for a new one starts over when there's a newer proof.
-        let counts = request.map { $0.at > (slot.proof?.savedAt ?? .distantPast) } ?? false
         VStack(spacing: 5) {
-            if counts, request?.state == .sending {
+            if request?.state == .sending {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
                     Text("Asking the agent")
                 }
-            } else if counts, let request, request.state == .sent {
+            } else if let request, request.state == .sent {
                 TimelineView(.periodic(from: .now, by: 30)) { _ in Text("\(request.byCEO ? "The CEO asked" : "Asked") \(relativeTime(request.at)) ago") }
                 Button("Ask Again") { store.ask(slot) }.buttonStyle(.link)
             } else {
-                if counts, let problem = request?.problem { Text("It didn't reach the agent. \(problem)").foregroundStyle(.orange) }
-                if isMain {
-                    Button(title) { store.ask(slot) }.buttonStyle(.borderedProminent)
-                } else {
-                    Button(title) { store.ask(slot) }
-                }
+                if let problem = request?.problem { Text("It didn't reach the agent. \(problem)").foregroundStyle(.orange) }
+                Button("Ask for It") { store.ask(slot) }.buttonStyle(.borderedProminent)
             }
         }
         .font(.system(size: 12))
         .foregroundStyle(.secondary)
-        .fixedSize(horizontal: !isMain, vertical: true)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -331,31 +412,29 @@ struct ProofDetails: View {
 
     @ViewBuilder private func comparison(_ slot: ProofStore.Slot, _ proof: Proof, imageHeight: CGFloat) -> some View {
         Text(proof.change).font(.system(size: 17, weight: .semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-        if proof.freshness == .changed { Changed(slot: slot) }
-        if !proof.main.isEmpty { box(PairView(pair: proof.main, imageHeight: imageHeight, show: { show($0, of: proof) })) }
+        let outdated = proof.freshness == .changed ? slot : nil
+        if !proof.main.isEmpty {
+            box(PairView(pair: proof.main, imageHeight: imageHeight, show: { show($0, of: proof) }, outdated: outdated))
+        } else if let outdated {
+            OutOfDate(slot: outdated)
+        }
     }
 
     private func trust(_ slot: ProofStore.Slot, _ proof: Proof) -> some View {
         HStack(alignment: .top, spacing: 22) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(proof.isFound ? "From its message" : "The agent says").fontWeight(.semibold)
-                if proof.isFound { Text("PRBar took this out of what the agent wrote.").foregroundStyle(.secondary) }
-                if let nothing = proof.nothingToCompare { Text("Nothing to compare. \(nothing)") }
-                if let tally = proof.tally, let result = ProofText.result(tally) { Text(result) }
-                if let how = proof.how { Text(ProofText.capital(ProofText.sentence(how))).foregroundStyle(.secondary) }
-                ForEach(ProofText.weak(proof), id: \.self) { Text($0).foregroundStyle(.orange) }
-            }
+            AgentSays(proof: proof, spacing: 5)
             .frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .leading, spacing: 5) {
-                Text("PRBar checked").fontWeight(.semibold)
-                Text("\(ProofText.checks(slot, store, isSentence: true))").foregroundStyle(.secondary)
-                Text(ProofText.code(proof)).foregroundStyle(proof.freshness == .changed ? .orange : .secondary)
-                if !proof.images.isEmpty { Text("The pictures are saved on this Mac.").foregroundStyle(.secondary) }
+                Text("PRBar checked").fontWeight(.semibold).foregroundStyle(.primary)
+                ProofText.checks(slot, store)
+                Text(ProofText.code(proof))
+                if !proof.images.isEmpty { Text("The pictures are saved on this Mac") }
                 if let address = slot.pr?.url { Button("Open \(slot.label) on GitHub") { Browser.open(address, activate: true) }.buttonStyle(.link) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(.system(size: 13))
+        .foregroundStyle(.secondary)
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
     }

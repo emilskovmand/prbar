@@ -19,7 +19,7 @@ enum ProofGuide {
         - **Something you measure:** one number each, with its unit in the caption, and what it's out of ("wrong swaps of 1,200").
         - **An AI's answers:** the same question and the answer of each version, shortened with … to what matters. Ask at least \(Proof.Tally.enough.asked) questions, each \(Proof.Tally.enough.times) times, in both versions. Include some that the old version already got right, and count in `questions` how many got better, stayed the same or got worse.
         - **Nothing a user would notice** (a security update, a clean-up): say why in `nothingToCompare`, and leave out before and after.
-        - Be honest. If the test shares a rule with the fix, or the example is the best of several, say so in `caution`. Leave out other people's private data.
+        - Be honest. If the test shares a rule with the fix, or the example is the best of several, say so in `caution`; separate several with a semicolon, and don't repeat the numbers of `questions`. Leave out other people's private data.
 
         ## Handing it over
 

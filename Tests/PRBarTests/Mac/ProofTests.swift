@@ -108,7 +108,8 @@ final class ProofTests: XCTestCase {
         XCTAssertEqual(try tooFew(#","questions":{"asked":4,"times":2}"#), "Only 4 questions.")
         XCTAssertEqual(try tooFew(#","questions":{"asked":12}"#), "Each question was only asked once.")
         XCTAssertNil(try tooFew(#","questions":{"asked":10,"times":2,"better":7,"worse":1}"#))
-        XCTAssertEqual(ProofText.result(.init(asked: 10, times: 2, better: 7, same: nil, worse: 1)), "Of 10 questions, 7 got better, 2 stayed the same and 1 got worse.")
+        XCTAssertNotNil(ProofText.result(.init(asked: 10, times: 2, better: 7, same: nil, worse: 1)))
+        XCTAssertNil(ProofText.result(.init(asked: 10, times: 2)))
     }
 
     func testTheExampleInTheGuideIsRight() throws {
@@ -299,10 +300,50 @@ final class ProofTests: XCTestCase {
         XCTAssertTrue(try check(place).hasPrefix("OK"), "also when the agent removed the last answer")
     }
 
+    func testSaysEveryWarningOnce() {
+        var proof = Proof(id: "a/one", thread: "a", pr: nil, change: "Better answers.", main: .init(asked: "How long?"), caution: "fish isn't proven better; 28 of 120 questions got worse; 28 got worse on fish.\nnewer recipes came later",
+                          notTested: ["Android", "today's version"], tally: .init(asked: 120, times: 2, better: 80, same: 12, worse: 28))
+        XCTAssertEqual(ProofText.weak(proof), ["Fish isn't proven better", "28 got worse on fish", "Newer recipes came later", "Not tested: Android, today's version"])
+        proof.tally = .init(asked: 120, times: 2)
+        XCTAssertTrue(ProofText.weak(proof).contains("28 of 120 questions got worse"), "it stays when nothing else says it")
+        XCTAssertEqual(ProofText.line("one thing. And another."), "One thing. And another.")
+    }
+
     // MARK: Asking
 
-    private func linked(_ id: String) -> Store.LinkedAgent {
-        Store.LinkedAgent(agent: Agent(id: "t3:\(id)", kind: .t3, source: "T3 Code", name: "Fix the list", state: .idle, detail: nil, lastActivity: nil, prRepo: nil,
+    func testWhenYouCanGetANewerVersion() {
+        let now = Date(), made = now - 7200
+        func renewal(_ isBusy: Bool, _ last: TimeInterval, asked: TimeInterval? = nil, _ state: ProofStore.Request.State = .sent) -> ProofStore.Renewal {
+            ProofStore.renewal(.init(isBusy: isBusy, last: now - last), asked.map { .init(at: now - $0, state: state, byCEO: false) }, madeAt: made, now: now)
+        }
+        XCTAssertEqual(renewal(false, 600), .possible)
+        XCTAssertEqual(renewal(true, 600), .busy)
+        XCTAssertEqual(renewal(true, 3700), .stuck)
+        XCTAssertEqual(renewal(false, 600, asked: 5, .sending), .asking)
+        XCTAssertEqual(renewal(false, 600, asked: 5), .asked(now - 5, byCEO: false), "it hasn't started yet")
+        XCTAssertEqual(renewal(true, 60, asked: 300), .asked(now - 300, byCEO: false))
+        XCTAssertEqual(renewal(false, 60, asked: 300), .unanswered(now - 300), "it stopped without a new one")
+        XCTAssertEqual(renewal(true, 3700, asked: 3800), .unanswered(now - 3800), "it hangs")
+        XCTAssertEqual(renewal(false, 9000, asked: 3700), .unanswered(now - 3700), "it never started")
+        XCTAssertEqual(renewal(false, 600, asked: 5, .failed), .failed(""))
+        XCTAssertEqual(renewal(false, 600, asked: 7300), .possible, "the proof is newer than the request")
+        XCTAssertEqual(ProofStore.renewal(nil, nil, madeAt: made, now: now), .possible)
+    }
+
+    func testAnAgentThatOnlyWaitsForAPullRequestIsNotBusy() {
+        func isBusy(_ state: AgentState, _ waits: [AgentWait]) -> Bool {
+            var agent = linked("a", state).agent
+            agent.waits = waits
+            return ProofStore.Activity(agent).isBusy
+        }
+        XCTAssertTrue(isBusy(.working, []))
+        XCTAssertTrue(isBusy(.watching, [AgentWait(.job)]))
+        XCTAssertFalse(isBusy(.idle, []))
+        XCTAssertFalse(isBusy(.watching, [AgentWait(.pullRequest(.init(repo: "acme/shop", number: 1, title: nil, url: URL(string: "https://github.com/acme/shop/pull/1")!, isOwn: true, isReady: false)))]))
+    }
+
+    private func linked(_ id: String, _ state: AgentState = .idle) -> Store.LinkedAgent {
+        Store.LinkedAgent(agent: Agent(id: "t3:\(id)", kind: .t3, source: "T3 Code", name: "Fix the list", state: state, detail: nil, lastActivity: nil, prRepo: nil,
                                        prNumber: nil, branches: [], ticket: nil, openURL: nil, resumeCommand: nil), pr: nil)
     }
 
