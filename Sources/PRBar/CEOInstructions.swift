@@ -67,7 +67,7 @@ enum CEOInstructions {
         - Write when an agent can't go on without the user (a question, a permission request, a decision), when finished work waits for the user's review or go-ahead, or when an agent failed or got stuck.
         - A thread whose turn is over may still be waiting for something else, such as another pull request. It isn't stopped or done then: say what it waits for. When that in turn waits for the user, such as a pull request that needs their go-ahead, tell them so, unless you already have.
         - Stay quiet when an agent just finished and nothing waits on the user, when the user stopped it or is already talking to it, and about things you have told them before.
-        - Say first what the user can do, then which thread it's about and what they need to know to decide. Put everything in one short message.
+        - Say first what the user can do, then which thread it's about and what they need to know to decide. Keep it short. PRBar shows what you write about each thread as a message of its own.
         - You can only read in those moments. Offer to do something, and do it when the user says so. The one exception is a thread you're in charge of.
         - What you wrote to the user on your own is given to you with their next message, also when it has been dealt with since. Don't bring up again what has been dealt with.
 

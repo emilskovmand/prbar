@@ -51,37 +51,74 @@ struct CEONews: Codable, Equatable {
     var isHandled: Bool { !parts.isEmpty && parts.allSatisfy { $0.outcome != nil } }
     var text: String { parts.map(\.text).joined(separator: "\n\n") }
 
-    /// Reads the CEO's answer, where a line "[thread <id>]" starts the part about that thread, and lines with
-    /// "[question]" and "[option]" are what you can answer with a click. `asked` has the questions agents
-    /// asked with their question tool, by agent id; those are shown as they are.
-    init(answer: String, about watched: [Watched], asked: [String: QuestionSet] = [:], permissions: Set<String> = []) {
+    /// A message for each thread, so you can deal with one and leave the others. Parts about the same threads stay together.
+    var messages: [CEONews] {
+        var messages: [CEONews] = []
+        for part in parts {
+            let agents = Set(part.about.map(\.agent))
+            if !agents.isEmpty, let i = messages.firstIndex(where: { Set($0.parts[0].about.map(\.agent)) == agents }) {
+                messages[i].parts.append(part)
+            } else {
+                messages.append(CEONews(parts: [part]))
+            }
+        }
+        return messages
+    }
+
+    /// Reads the CEO's answer, where a line "[thread <id>]" starts the part about that thread ("[thread <id> + <id>]"
+    /// when two can't do without each other), and lines with "[question]" and "[option]" are what you can answer with
+    /// a click. `others` are open threads that the CEO wasn't asked about, but may write about. `asked` has the
+    /// questions agents asked with their question tool, by agent id; those are shown as they are.
+    init(answer: String, about watched: [Watched], others: [Watched] = [], asked: [String: QuestionSet] = [:], permissions: Set<String> = []) {
+        let known = watched + others
         var parts: [Part] = []
         var lines: [String] = []
         var found: [QuestionSet.Question] = []
-        var current: Watched?
+        /// The threads of the part being read, or nil before the first one.
+        var current: [Watched]?
         var opening = ""
+
+        func linked(in text: String) -> [Watched] { known.filter { Threads.links(text, to: $0.threadID) } }
+
+        func add(_ text: String, _ about: [Watched], _ questions: [QuestionSet.Question] = []) {
+            let waiting = about.filter { asked[$0.agent] != nil || permissions.contains($0.agent) }
+            if about.count > 1, waiting.count > 1 {
+                // Each has something of its own to answer.
+                for one in about { add(text, [one]) }
+                return
+            }
+            let about = waiting + about.filter { one in !waiting.contains { $0.agent == one.agent } }
+            let wrote = about.first.flatMap { first in
+                questions.isEmpty ? nil : QuestionSet(id: "asked-\(UUID().uuidString)", threadID: first.threadID, title: first.title, questions: questions, isRequest: false)
+            }
+            parts.append(Part(text: text, about: about, questions: about.first.flatMap { asked[$0.agent] } ?? wrote,
+                              needsPermission: about.first.map { permissions.contains($0.agent) } == true ? true : nil))
+        }
+
         func close() {
             let text = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             let questions = found
             lines = []
             found = []
             guard !text.isEmpty || !questions.isEmpty else { return }
-            if let current {
-                let wrote = questions.isEmpty ? nil : QuestionSet(id: "asked-\(UUID().uuidString)", threadID: current.threadID, title: current.title,
-                                                                  questions: questions, isRequest: false)
-                parts.append(Part(text: (opening + text).trimmingCharacters(in: .whitespacesAndNewlines), about: [current],
-                                  questions: asked[current.agent] ?? wrote, needsPermission: permissions.contains(current.agent) ? true : nil))
+            guard var about = current else { return opening = text }
+            // A thread PRBar doesn't know. It's never about the others, whose pictures and questions aren't its own.
+            if about.isEmpty { about = linked(in: text) }
+            let first = linked(in: opening)
+            if !first.allSatisfy({ one in about.contains { $0.agent == one.agent } }) {
+                add(opening, first)
                 opening = ""
-            } else {
-                opening += text + "\n\n"
             }
+            add([opening, text].filter { !$0.isEmpty }.joined(separator: "\n\n"), about, questions)
+            opening = ""
         }
+
         for line in answer.components(separatedBy: "\n") {
             let marker = line.trimmingCharacters(in: CharacterSet(charactersIn: " *`"))
             if marker.hasPrefix("[thread "), marker.hasSuffix("]") {
                 close()
-                let id = marker.dropFirst("[thread ".count).dropLast()
-                current = watched.first { $0.threadID == id }
+                let ids = marker.dropFirst("[thread ".count).dropLast().components(separatedBy: "+").map { $0.trimmingCharacters(in: .whitespaces) }
+                current = known.filter { ids.contains($0.threadID) }
             } else if let question = Self.value(of: "question", in: line) {
                 found.append(.init(id: "\(found.count)", text: question))
             } else if let option = Self.value(of: "option", in: line), !found.isEmpty {
@@ -92,13 +129,10 @@ struct CEONews: Codable, Equatable {
             }
         }
         close()
-        if !opening.isEmpty {
+        if !opening.isEmpty, parts.isEmpty {
             // Not marked: it's about the agents it names, or else about all of them.
-            let named = watched.filter { opening.contains($0.title) }
-            let rest = named.isEmpty ? watched : named
-            let only = rest.count == 1 ? rest[0].agent : nil
-            parts.append(Part(text: opening.trimmingCharacters(in: .whitespacesAndNewlines), about: rest, questions: only.flatMap { asked[$0] },
-                              needsPermission: only.map(permissions.contains) == true ? true : nil))
+            let named = known.filter { one in Threads.links(opening, to: one.threadID) || watched.contains(one) && opening.contains(one.title) }
+            add(opening, named.isEmpty ? watched : named)
         }
         self.parts = parts
     }

@@ -253,11 +253,83 @@ final class CEOTests: XCTestCase {
         XCTAssertEqual(CEONews(answer: "Look at them.", about: watched).parts.map(\.about.count), [3])
     }
 
-    func testAMessageIsHandledWhenAllOfItIs() {
+    private func question(_ id: String, _ agent: String) -> QuestionSet {
+        QuestionSet(id: id, threadID: agent, title: "Thread \(agent)", questions: [.init(id: "1", text: "Go on?")], isRequest: true)
+    }
+
+    private func thread(_ id: String) -> CEONews.Watched { .init(agent: "t3:\(id)", title: "Thread \(id)", since: since) }
+
+    func testSeveralAgentsThatStopAtOnceGetAMessageEach() {
+        let answer = """
+            [thread a]
+            [Thread a](thread:a) stopped on an error.
+            [question] Should it go on?
+            [option] Yes | It starts again
+            [option] No
+            [thread b]
+            [Thread b](thread:b) asks for a colour.
+            [thread c]
+            [Thread c](thread:c) needs a permission.
+            [thread d]
+            [Thread d](thread:d) is done, and can be merged.
+            """
         let ceo = CEO(file: nil)
-        ceo.receive(CEONews(parts: news("Approve it.", "t3:a").parts + news("Blue or green?", "t3:b").parts))
+        ceo.receive(CEONews(answer: answer, about: ["a", "b", "c", "d"].map(thread), asked: ["t3:b": question("b1", "b")], permissions: ["t3:c"]))
+        func news(_ i: Int) -> CEONews? { ceo.chat.entries[i].news }
+
+        XCTAssertEqual(ceo.chat.entries.count, 4)
+        XCTAssertEqual(ceo.unreadCount, 4, "the panel and the menu bar count each of them")
+        XCTAssertEqual(ceo.latestUnread, "[Thread d](thread:d) is done, and can be merged.")
+        XCTAssertEqual((0..<4).map { news($0)?.parts.map { $0.about.map(\.threadID) } }, [[["a"]], [["b"]], [["c"]], [["d"]]])
+        XCTAssertEqual((0..<4).map { news($0)?.parts[0].questions?.threadID }, ["a", "b", nil, nil], "each with its own questions")
+        XCTAssertEqual((0..<4).map { news($0)?.parts[0].needsPermission }, [nil, nil, true, nil])
+        for (entry, id) in zip(ceo.chat.entries, ["a", "b", "c", "d"]) {
+            guard case .reply(let text) = entry.content else { return XCTFail("not a message") }
+            XCTAssertEqual(["a", "b", "c", "d"].filter { Threads.links(text, to: $0) }, [id])
+        }
+
+        // Dealing with one leaves the others as they are.
+        ceo.apply([settled("t3:b", .answered)])
+        XCTAssertEqual((0..<4).map { news($0)?.isHandled }, [false, true, false, false])
+        XCTAssertEqual(ceo.unreadCount, 3)
+        let rows = ChatRow.rows(of: ceo.chat.entries)
+        XCTAssertEqual(rows.count, 4)
+        XCTAssertEqual(rows[1], .handled([ceo.chat.entries[1]]), "folds on its own")
+        XCTAssertEqual(rows[0], .entry(ceo.chat.entries[0]))
+        ceo.apply([settled("t3:a", .answered), settled("t3:d", .merged)])
+        XCTAssertEqual(ChatRow.rows(of: ceo.chat.entries)[1], .entry(ceo.chat.entries[2]), "the one that still needs you stays in view")
+    }
+
+    func testAPartNeverGoesWithANeighbour() {
+        let watched = ["a", "b"].map(thread), others = [thread("c")]
+        func read(_ answer: String) -> CEONews { CEONews(answer: answer, about: watched, others: others, asked: ["t3:a": question("a1", "a")]) }
+        let other = read("[thread c]\nThread c waits too.\n[thread a]\nAnswer it.\n[thread gone]\nClosed by now.")
+        XCTAssertEqual(other.parts.map(\.text), ["Thread c waits too.", "Answer it.", "Closed by now."])
+        XCTAssertEqual(other.parts.map { $0.about.map(\.threadID) }, [["c"], ["a"], []], "one it wasn't asked about isn't about the others")
+        XCTAssertEqual(other.parts.map { $0.questions?.id }, [nil, "a1", nil])
+        XCTAssertEqual(other.messages.count, 3)
+        let opening = read("[Thread c](thread:c) is first.\n[thread a]\nAnswer it.")
+        XCTAssertEqual(opening.parts.map { $0.about.map(\.threadID) }, [["c"], ["a"]])
+        let linked = read("[thread gone]\n[Thread c](thread:c) waits.")
+        XCTAssertEqual(linked.parts.map { $0.about.map(\.threadID) }, [["c"]])
+    }
+
+    func testThreadsThatDependOnEachOtherShareAMessage() {
+        let watched = ["a", "b", "c"].map(thread)
+        let together = CEONews(answer: "[thread a + b]\nMerge a, then b.\n[thread c]\nLook.\n[thread c]\nAnd this.", about: watched, permissions: ["t3:b"])
+        XCTAssertEqual(together.messages.map { $0.parts.map { $0.about.map(\.threadID) } }, [[["b", "a"]], [["c"], ["c"]]], "one message per thread")
+        XCTAssertEqual(together.parts.first?.needsPermission, true)
+        let both = CEONews(answer: "[thread a + b]\nAnswer them.", about: watched, asked: ["t3:a": question("a1", "a"), "t3:b": question("b1", "b")])
+        XCTAssertEqual(both.messages.map { $0.parts[0].questions?.id }, ["a1", "b1"], "no agent's question gets lost")
+    }
+
+    /// One thread's message can have two parts, and chats from before 0.1.74 have messages about several threads.
+    func testAMessageIsHandledWhenAllOfItIs() {
+        let both = CEONews(parts: news("Approve it.", "t3:a").parts + news("Blue or green?", "t3:b").parts)
+        let old = CEO.Entry(content: .reply(both.text), unprompted: true, news: both)
+        let ceo = CEO(file: nil, chat: CEO.Chat(entries: [old], unread: [old.id], told: [both.text]))
         ceo.apply([settled("t3:a", .approved)])
-        XCTAssertEqual(ceo.chat.entries.last?.news?.parts.map(\.outcome), [.approved, nil])
+        XCTAssertEqual(ceo.chat.entries.map { $0.news?.parts.map(\.outcome) }, [[.approved, nil]])
         XCTAssertEqual(ceo.unreadCount, 1, "the other part still needs you")
         ceo.apply([settled("t3:b", .answered)])
         XCTAssertEqual(ceo.chat.entries.last?.news?.isHandled, true)

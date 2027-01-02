@@ -1013,7 +1013,7 @@ private struct PartView: View {
         // Those the text doesn't have a badge for itself.
         let unnamed = part.about.filter { !Threads.links(part.text, to: $0.threadID) }
         VStack(alignment: .leading, spacing: 6) {
-            if !isOnly || part.questions != nil, !unnamed.isEmpty || !isOnly && part.outcome != nil {
+            if !isOnly || part.questions != nil || part.outcome == nil, !unnamed.isEmpty || !isOnly && part.outcome != nil {
                 HStack(spacing: 6) {
                     ForEach(unnamed, id: \.agent) { ThreadBadge(id: $0.threadID, title: $0.title) }
                     Spacer(minLength: 4)
